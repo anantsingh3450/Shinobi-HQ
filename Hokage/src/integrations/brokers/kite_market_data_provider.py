@@ -710,6 +710,8 @@ class KiteMarketDataProvider(MarketDataProvider):
         import urllib3
         import requests
 
+        from integrations.brokers import kite_connection
+
         client = self._connection_manager.get_kite_client()
         inst = self.resolve_instrument(market)
         kite_symbol = self._kite_quote_symbol(market)
@@ -721,6 +723,29 @@ class KiteMarketDataProvider(MarketDataProvider):
                 quotes = client.quote([kite_symbol])
                 break
             except (requests.exceptions.RequestException, urllib3.exceptions.HTTPError, Exception) as e:
+                # A REFUSED SESSION IS NOT A NETWORK ERROR, and retrying it
+                # three times with backoff cannot help. On 2026-11-14 the
+                # token expired at its usual hour and this branch logged
+                # "Kite API Network Error ... (Incorrect `api_key` or
+                # `access_token`.)" once a minute for an hour. Nothing else
+                # noticed, because the connection manager only re-runs
+                # connect() when it already believes it is disconnected - and
+                # it believed it was connected, on a flag cached from the day
+                # before. So the login demand was never raised at all.
+                #
+                # Tell the manager, which owns the state and the one copy of
+                # the instruction, and stop retrying: no amount of backoff
+                # refreshes a token.
+                if kite_connection.is_auth_failure(e):
+                    logger.error(
+                        "Zerodha REFUSED THE SESSION while fetching %s: %s. "
+                        "This is the token, not the line - not retrying.",
+                        kite_symbol, e)
+                    noted = getattr(self._connection_manager,
+                                    "note_session_refused", None)
+                    if callable(noted):
+                        noted(e)
+                    raise
                 if attempt == max_retries - 1:
                     logger.error(f"Kite API Network Error on {kite_symbol} after {max_retries} attempts: {e}")
                     raise

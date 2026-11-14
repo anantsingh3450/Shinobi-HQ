@@ -40,7 +40,25 @@ _AUTH_FAILURES: tuple[type[BaseException], ...] = (
 _SAY_AGAIN_AFTER_SECONDS = 600.0
 
 
-def _is_transport_failure(exc: BaseException) -> bool:
+#: The one copy of the login instruction. It had one caller until 2026-11-14,
+#: when `note_session_refused` needed to say exactly the same thing from the
+#: market-data path; two copies of a demand drift, and the second copy is
+#: always the one that stops matching reality.
+_AUTH_DEMAND = (
+    "\n" + "=" * 70 + "\n"
+    "\u26a0\ufe0f  ZERODHA SESSION TOKEN EXPIRED OR INVALID \u26a0\ufe0f\n"
+    "Hokage cannot fetch live market data without a valid session.\n"
+    "The line to Zerodha is UP; the session is what it refused.\n"
+    "ACTION REQUIRED:\n"
+    "  1. Open the Hokage Dashboard at http://127.0.0.1:5000\n"
+    "  2. Click 'Login to Zerodha' and complete authentication.\n"
+    "  3. Paste the redirect URL from Zerodha back into the dashboard.\n"
+    "  Hokage will NOT take any trades until you complete this step.\n"
+    "  Cause: %s\n"
+    + "=" * 70)
+
+
+def is_transport_failure(exc: BaseException) -> bool:
     """Is this the line, or the session?
 
     A WRONG ANSWER IS EXPENSIVE IN BOTH DIRECTIONS, so this is deliberately
@@ -60,6 +78,31 @@ def _is_transport_failure(exc: BaseException) -> bool:
         cause = cause.__cause__ or cause.__context__
         seen += 1
     return False
+
+
+def is_auth_failure(exc: BaseException) -> bool:
+    """Is this RECOGNISABLY the session being refused?
+
+    NOT the negation of `is_transport_failure`, and the difference is the
+    point. That function answers "do I tell him to log in?", where silence on
+    a dead token is the expensive error, so the unknown case is treated as
+    auth. This one answers "do I tear down a session that is currently
+    working?", where a false positive takes a live system off the air over
+    some unrelated bug. So only a RECOGNISED auth failure counts here, and
+    everything else - including the unknown - is left alone.
+    """
+    cause = exc
+    seen = 0
+    while cause is not None and seen < 10:
+        if isinstance(cause, _AUTH_FAILURES):
+            return True
+        cause = cause.__cause__ or cause.__context__
+        seen += 1
+    return False
+
+
+#: Kept: the private name was the only one before 2026-11-14.
+_is_transport_failure = is_transport_failure
 
 
 class KiteConnectionManager:
@@ -140,19 +183,7 @@ class KiteConnectionManager:
                     "line, and the reconnect loop takes it the moment it "
                     "returns. Hokage stands aside until then.", e)
                 raise RuntimeError(f"Broker unreachable: {e}")
-            self._say_once(
-                "auth", logging.CRITICAL,
-                "\n" + "=" * 70 + "\n"
-                "⚠️  ZERODHA SESSION TOKEN EXPIRED OR INVALID ⚠️\n"
-                "Hokage cannot fetch live market data without a valid session.\n"
-                "The line to Zerodha is UP; the session is what it refused.\n"
-                "ACTION REQUIRED:\n"
-                "  1. Open the Hokage Dashboard at http://127.0.0.1:5000\n"
-                "  2. Click 'Login to Zerodha' and complete authentication.\n"
-                "  3. Paste the redirect URL from Zerodha back into the dashboard.\n"
-                "  Hokage will NOT take any trades until you complete this step.\n"
-                "  Cause: %s\n"
-                + "=" * 70, e)
+            self._say_once("auth", logging.CRITICAL, _AUTH_DEMAND, e)
             raise RuntimeError(f"Authentication failed: {e}")
 
     def _say_once(self, reason: str, level: int, message: str, *args) -> None:
@@ -178,6 +209,31 @@ class KiteConnectionManager:
             pass
         logger.log(level, message, *args)
 
+
+    def note_session_refused(self, exc: BaseException) -> None:
+        """A CALLER SAW ZERODHA REFUSE THE SESSION. Mark it dead and say so.
+
+        WHY THIS EXISTS. On 2026-11-14 the access token expired at its usual
+        hour and the commander was never told. `connect()` runs only when the
+        manager believes it is disconnected, and it believed it was CONNECTED
+        - a flag cached from the previous day's successful connect. So the
+        one place that can raise the login demand was never reached, while
+        `kite_market_data_provider` took `Incorrect api_key or access_token`
+        once a minute, logged it as "Kite API Network Error", retried it three
+        times with backoff and moved on. Zero CRITICALs in the whole log.
+
+        That is the stale-flag failure from 2026-08-05 wearing new clothes,
+        and the cost is the same: a session that cannot trade, looking fine.
+        A caller that has actually been refused knows something `connect()`
+        cannot know until it is asked, so it tells the manager rather than
+        hoping someone else asks.
+
+        Deliberately idempotent and rate-limited through the same `_say_once`
+        as `connect()`, because the caller is a once-a-minute poll loop.
+        """
+        self._connection_state = ConnectionState.DISCONNECTED
+        self._kite = None
+        self._say_once("auth", logging.CRITICAL, _AUTH_DEMAND, exc)
 
     def try_reconnect(self) -> bool:
         """Re-read the stored credentials and re-establish the session.
