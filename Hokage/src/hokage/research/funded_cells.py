@@ -105,28 +105,42 @@ PARKED_FOR_COST: dict[str, str] = {
     "BANKNIFTY": "edge 0.65% against a 0.69-0.75% round trip",
     "CRUDEOIL": "edge 0.29% against 0.56-0.58%",
     "SILVERM": "edge 0.24% against 0.69-0.70%",
+    # Joined 2026-11-14 by commander directive, after three weeks of being
+    # traded against this very number for the record. See below.
+    "NATURALGAS": "edge 0.22% against 0.73-0.75% - and 37 trades to prove it",
 }
 
-#: TRADED DESPITE THE COST, by commander directive 2026-11-09.
+#: TRADED DESPITE THE COST. EMPTY SINCE 2026-11-14, AND KEPT.
 #:
-#: Not a funded cell and not a parked one. It trades to accumulate a record on
-#: an archive that now survives the futures roll - the 2026-10-21 reasoning,
-#: restated - while the measurement against it stands.
+#: A third category, neither funded nor parked: an asset the scan loop reaches
+#: on a directive while the measurement stands against it. NATURALGAS was the
+#: only member, from 2026-10-21 (restated 2026-11-09) to 2026-11-14.
 #:
-#: WHY THE DISTINCTION IS LOAD-BEARING. Unparked means the scan loop reaches
-#: it. Funded means its cells answer to the three-cell bar. Gas is the first
-#: and not the second, so a gas change still needs t >= 3.22 to ship. Treating
-#: "he told me to trade it" as "the evidence bar is lower" is how a directive
-#: turns into a measurement, and this file exists to stop that.
+#: WHY THE DISTINCTION IS LOAD-BEARING, AND WHY IT STAYS IN THE FILE EMPTY.
+#: Unparked means the scan loop reaches it. Funded means its cells answer to
+#: the three-cell bar. Gas was the first and never the second, so a gas change
+#: still needed t >= 3.22 to ship. Treating "he told me to trade it" as "the
+#: evidence bar is lower" is how a directive turns into a measurement, and
+#: this file exists to stop that. The next directive of this shape needs the
+#: same firewall, so the category outlives its member.
 #:
-#: Expect the gas column to lose money. That is the price of the record, and
-#: it is stated here so it reads as a known cost rather than a discovery.
-TRADED_FOR_THE_RECORD: dict[str, str] = {
-    "NATURALGAS": (
-        "edge 0.22% against a 0.73-0.75% round trip - dearest book, thinnest "
-        "edge, so each round trip loses on arrival. Traded anyway for the "
-        "tape: commander directive 2026-11-09, restating 2026-10-21"),
-}
+#: HOW IT ENDED, 2026-11-14, by commander directive. The record the directive
+#: bought was read: 37 closed gas positions, gross +2,312, net about -674 at
+#: the 80.7 a trade the book charges. 33.3% hits at a 2:1 payoff (avg win
+#: 1,719, avg loss -862) against the 36.5% that payoff needs to clear charges
+#: - three points short, for three months. Re-measured the same day with the
+#: real entry modules on the real gas tape at the 30-60 minute horizon the
+#: holds run, nothing clears t=2 and TrendRider and EventRider measure
+#: negative.
+#:
+#: THE PRICE WAS STATED IN ADVANCE AND IT WAS PAID. The note here used to read
+#: "expect the gas column to lose money - that is the price of the record". It
+#: lost about 674 net and bought a verdict. That is the category working, not
+#: failing: a directive that spends paper money on evidence, and evidence that
+#: then decides. Gas is in PARKED_FOR_COST above; the tape keeps accumulating,
+#: because a parked asset stays in candle_archive.ASSETS and weekly_audit's
+#: UNIVERSE. Measurement is still the only route back.
+TRADED_FOR_THE_RECORD: dict[str, str] = {}
 
 #: WHAT THE LEDGER SAYS ABOUT ALL OF THE ABOVE, measured 2026-11-10.
 #:

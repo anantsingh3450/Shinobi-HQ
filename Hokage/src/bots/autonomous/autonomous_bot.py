@@ -2610,33 +2610,60 @@ class AutonomousTradingBot:
         # Nothing clears t=2. Split train/hold, RangeFade is a textbook
         # overfit: +0.595 t+3.11 in sample against -0.239 t-1.91 out of it.
         #
-        # THE REASON TO TRADE IT ANYWAY IS DATA, NOT EDGE. The old gas
-        # evidence was destroyed by a futures roll before the candle archive
-        # existed (see candle_archive); the archive now keeps every bar, so
-        # from here a gas verdict compounds instead of evaporating. This is
-        # paper money buying a measurable record.
+        # THE 10-21 REASON WAS DATA, NOT EDGE. The old gas evidence was
+        # destroyed by a futures roll before the candle archive existed (see
+        # candle_archive); the archive now keeps every bar, so from there a
+        # gas verdict could compound instead of evaporating. Paper money
+        # buying a measurable record.
         #
         # NATURALGAS: PARKED on 09-22, un-parked 10-21, re-parked briefly on
-        # 2026-11-09 on cost, and UN-PARKED AGAIN the same day by commander
-        # directive. It trades.
+        # 2026-11-09 on cost, UN-PARKED AGAIN the same day by commander
+        # directive - and PARKED 2026-11-14, by commander directive, on the
+        # record that directive bought.
         #
-        # THE MEASUREMENT AGAINST IT STANDS AND IS KEPT HERE RATHER THAN
-        # DELETED. Priced live on 2026-11-09: a round trip costs 0.73-0.75% of
-        # premium - the dearest book in the universe - against a best measured
-        # edge of 0.22%. On those numbers every gas round trip loses on
-        # arrival, and no sample size repairs that.
+        # THE MEASUREMENT AGAINST IT ALWAYS STOOD. Priced live on 2026-11-09:
+        # a round trip costs 0.73-0.75% of premium - the dearest book in the
+        # universe - against a best measured edge of 0.22%. On those numbers
+        # every gas round trip loses on arrival, and no sample size repairs
+        # that.
         #
-        # THE REASON TO TRADE IT ANYWAY IS THE 10-21 REASON, RESTATED: a
-        # record, not an edge. Paper money buying a measurable history on an
-        # archive that now survives the futures roll. Noted plainly so that a
-        # losing gas column is read as the price of that record rather than as
-        # a surprise - and so that whoever reads this next can see the trade-
-        # off was made with the numbers in hand, not in ignorance of them.
+        # WHAT THE RECORD CAME TO. Measured 2026-11-14 over 37 closed gas
+        # positions: gross +2,312, and net about -674 at the 80.7 a trade the
+        # book actually charges. The geometry is FINE - 33.3% hits at a 2:1
+        # payoff, avg win 1,719 against avg loss -862 - and that is the whole
+        # finding, because a 2:1 payoff needs 36.5% to clear charges and gas
+        # ran three points under it for three months. The rest of the book
+        # over the same life: 388 trades, +63.5 gross a trade.
         #
-        # UNPARKED IS NOT FUNDED. Gas is not in hokage.research.funded_cells,
-        # so its cells answer to the full family's bar (3.22), not the
-        # three-cell bar. Nothing here lowers the evidence required to ship a
-        # gas change.
+        # Re-measured the same day with the REAL entry modules against the
+        # real gas tape, at the 30-60 minute horizon the holds actually run
+        # (median hold 53 min, 56% under the hour):
+        #
+        #     RangeFade    t+1.65 / +1.80      noise
+        #     SessionShift t+0.39 / +0.38      noise
+        #     RiderTrend   t+0.38 / +0.59      noise
+        #     TrendRider   t-0.38 / -0.59      NEGATIVE
+        #     EventRider   t-0.43 / -1.07      NEGATIVE
+        #
+        # Nothing clears t=2 and two modules measure negative, which is the
+        # 10-21 table again with more tape behind it. The 10-21 bet was that a
+        # record would settle gas. It did.
+        #
+        # THE TAPE DOES NOT STOP. A parked asset stays in
+        # candle_archive.ASSETS and in weekly_audit's UNIVERSE, so gas keeps
+        # being scored from the archive every week and only the money stops.
+        # That is why this is the 10-21 reasoning SATISFIED rather than
+        # overruled, and why measurement is still the only route back.
+        #
+        # UNPARKED WAS NEVER FUNDED EITHER. Gas was not in
+        # hokage.research.funded_cells, so its cells answer to the full
+        # family's bar (3.22), not the three-cell bar. Nothing here lowers the
+        # evidence required to ship a gas change - or to un-park it again.
+        "NATURALGAS": ("round trip 0.73-0.75% against a measured edge of "
+                       "0.22% - the dearest book and the thinnest edge, so "
+                       "every round trip lost on arrival; traded for the "
+                       "record 10-21 to 11-14 and parked on what that record "
+                       "showed - 37 trades, gross +2,312, net about -674"),
         #
         # PARKED 2026-11-09 on cost.
         "BANKNIFTY": ("round trip 0.69-0.75% against a measured edge of "
@@ -2648,6 +2675,13 @@ class AutonomousTradingBot:
     #: left unparked. Kept here as the readable counterpart to PARKED_ASSETS:
     #: the enforcement is the parked list, and this is what it leaves standing.
     #: See hokage.research.funded_cells for the reasoning and the arithmetic.
+    #:
+    #: "THE ONLY ASSETS LEFT UNPARKED" BECAME TRUE ON 2026-11-14 AND WAS NOT
+    #: TRUE BEFORE IT. Gas traded unfunded for the record from 10-21, so for
+    #: three weeks this tuple was the funded family and NOT the unparked set,
+    #: and anything that read it as the scannable universe was quietly wrong
+    #: by one asset. Parking gas closed the gap. If an asset is ever traded
+    #: unfunded again, this comment is the first thing that has to change.
     FUNDED_ASSETS: tuple[str, ...] = ("NIFTY", "SENSEX", "GOLDM")
 
     def is_parked(self, symbol: str) -> bool:

@@ -36,7 +36,7 @@ sys.path.insert(0, str(ROOT / "src"))
 sys.path.insert(0, str(ROOT / "tools" / "research"))
 sys.path.insert(0, str(ROOT / "tools" / "ops"))
 
-from hokage.research import funded_cells as fc  # noqa: E402
+from hokage.research import funded_cells as fc
 
 FUNDED = (("strat-sessionshift-mcx-v1", "GOLDM"),
           ("strat-macrobreakout-commodities-v1", "SENSEX"),
@@ -65,23 +65,38 @@ def test_funded_assets_are_the_three_that_survive_cost():
     assert fc.funded_assets() == {"GOLDM", "SENSEX", "NIFTY"}
 
 
-def test_the_parked_three_are_recorded_with_their_numbers():
+def test_the_parked_four_are_recorded_with_their_numbers():
     """Kept rather than deleted: an asset that becomes cheap to trade should
-    be reconsidered from the record, not from memory."""
-    assert set(fc.PARKED_FOR_COST) == {"BANKNIFTY", "CRUDEOIL", "SILVERM"}
+    be reconsidered from the record, not from memory.
+
+    NATURALGAS joined on 2026-11-14 by commander directive, having been
+    traded against this exact number for three weeks to see whether a record
+    would overturn it. It did not.
+    """
+    assert set(fc.PARKED_FOR_COST) == {"BANKNIFTY", "CRUDEOIL", "SILVERM",
+                                       "NATURALGAS"}
     for asset, why in fc.PARKED_FOR_COST.items():
         assert "%" in why, asset
 
 
-def test_gas_is_traded_for_the_record_and_says_so():
-    """UNPARKED IS NOT FUNDED, and that is the whole reason this category
-    exists. Gas failed on cost and trades anyway by directive, to accumulate
-    a record; treating "he told me to trade it" as "the evidence bar is
-    lower" is how a directive turns into a measurement."""
-    assert set(fc.TRADED_FOR_THE_RECORD) == {"NATURALGAS"}
-    why = fc.TRADED_FOR_THE_RECORD["NATURALGAS"]
-    assert "0.22%" in why and "0.73-0.75%" in why, "the cost must stay stated"
-    assert "loses on arrival" in why, "the consequence must stay stated"
+def test_the_traded_despite_cost_category_survives_its_only_member():
+    """THIS RAIL USED TO ASSERT GAS WAS IN THIS CATEGORY. Gas was parked on
+    2026-11-14 and the category is now empty - deliberately, and not deleted.
+
+    UNPARKED IS NOT FUNDED, and that is the whole reason the category exists:
+    an asset the scan loop reaches on a directive while the measurement stands
+    against it still answers to the full family's bar. Treating "he told me to
+    trade it" as "the evidence bar is lower" is how a directive turns into a
+    measurement. The next directive of this shape needs the same firewall, so
+    the empty dict and its reasoning stay in the file.
+    """
+    assert fc.TRADED_FOR_THE_RECORD == {}
+
+    src = (ROOT / "src" / "hokage" / "research"
+           / "funded_cells.py").read_text(encoding="utf-8")
+    assert "0.22%" in src and "0.73-0.75%" in src, (
+        "the cost that argued against gas must stay visible")
+    assert "NATURALGAS" in fc.PARKED_FOR_COST
     assert "NATURALGAS" not in fc.funded_assets()
 
 
@@ -157,12 +172,18 @@ def test_the_basis_string_records_the_change():
 def test_the_cost_failing_assets_are_parked_where_the_scan_loop_looks():
     from bots.autonomous.autonomous_bot import AutonomousTradingBot as Bot
 
-    for asset in ("BANKNIFTY", "CRUDEOIL", "SILVERM"):
+    for asset in ("BANKNIFTY", "CRUDEOIL", "SILVERM", "NATURALGAS"):
         assert asset in Bot.PARKED_ASSETS, asset
     for asset in ("NIFTY", "SENSEX", "GOLDM"):
         assert asset not in Bot.PARKED_ASSETS, asset
-    # Reachable by directive, not by edge.
-    assert "NATURALGAS" not in Bot.PARKED_ASSETS
+    # GAS WAS THE EXCEPTION AND IS NOT ANY MORE. It was reachable by
+    # directive rather than by edge from 2026-10-21, and parked on 2026-11-14
+    # by the directive that had bought the record - 37 closed positions,
+    # gross +2,312, net about -674 after charges. Every asset the scan loop
+    # reaches is now funded on edge, which is what this rail reads.
+    assert set(Bot.PARKED_ASSETS) | set(Bot.FUNDED_ASSETS) == {
+        "BANKNIFTY", "CRUDEOIL", "SILVERM", "NATURALGAS",
+        "NIFTY", "SENSEX", "GOLDM"}, "an asset in neither list is unaccounted"
 
 
 def test_every_parked_asset_carries_its_reason():
@@ -180,21 +201,36 @@ def test_the_funded_list_matches_the_research_record():
 
 
 def test_the_gas_reversals_are_all_on_the_record():
-    """Gas has been decided three times in seven weeks: parked on edge
-    (09-22), un-parked for the record (10-21), re-parked on cost and
-    un-parked again by directive (both 2026-11-09).
+    """Gas has been decided five times: parked on edge (09-22), un-parked for
+    the record (10-21), re-parked on cost and un-parked again by directive
+    (both 2026-11-09), and parked on the record itself (2026-11-14).
 
     A reader who sees only the current state cannot tell a considered
     trade-off from an oversight. So every reversal stays in the source WITH
     the numbers that argued the other way - which is the difference between
     a decision and a preference.
+
+    THIS RAIL USED TO READ THE LAST 2,600 BYTES before a marker comment, and
+    it broke the moment the block it reads grew. A byte window is not a
+    structure: the same mistake is pinned in test_parked_assets_are_not_
+    scanned ("AIMED AT THE FUNCTION, NOT AT A BYTE WINDOW"). It now reads the
+    whole gas commentary, delimited by the two things that bracket it.
     """
     src = (ROOT / "src" / "bots" / "autonomous" / "autonomous_bot.py").read_text(
         encoding="utf-8")
-    block = src.split("PARKED 2026-11-09 on cost")[0][-2600:]
-    assert "UN-PARKED 2026-10-21" in block
+    after_crude = src.split('"CRUDEOIL": (', 1)[1]
+    block = after_crude.split("PARKED 2026-11-09 on cost", 1)[0]
+    assert len(block) > 1500, "the gas commentary has gone missing, not grown"
+
+    assert "UN-PARKED 2026-10-21" in block         # the 10-21 reversal
+    assert "PARKED 2026-11-14" in block            # and the 11-14 one
     assert "0.73-0.75%" in block and "0.22%" in block
-    assert "UNPARKED IS NOT FUNDED" in block
+    assert "UNPARKED WAS NEVER FUNDED EITHER" in block
+    # The record that settled it, so the next reader need not re-derive it.
+    # Matched on fragments that survive line wrapping - a comment is rewrapped
+    # every time it is edited, and a rail that pins the wrap breaks on prose.
+    assert "37 closed gas" in block and "-674" in block
+    assert "+2,312" in block and "36.5%" in block
 
     import candle_archive
 

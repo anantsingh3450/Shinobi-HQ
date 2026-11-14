@@ -97,11 +97,12 @@ def test_nothing_priced_means_no_arithmetic():
 def test_concurrency_is_bounded_by_assets_not_strategies():
     """Winner-take-asset. Six gas strategies cannot hold six gas positions,
     so the exposure denominator is the scannable ASSET count - which is why
-    unparking gas added one unit of concurrent risk and not five."""
+    unparking gas added one unit of concurrent risk and not five, and why
+    parking it again on 2026-11-14 took one away and not five."""
     assets = capital_lab.scannable_assets()
     assert set(assets) == (funded_cells.funded_assets()
                            | set(funded_cells.TRADED_FOR_THE_RECORD))
-    assert "NATURALGAS" in assets
+    assert "NATURALGAS" not in assets
     for parked in funded_cells.PARKED_FOR_COST:
         assert parked not in assets, (
             "a chest held for an asset the scan loop never reaches is capital "

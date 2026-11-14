@@ -119,11 +119,14 @@ def test_gas_trades_and_all_three_decisions_are_recorded():
 
     src = inspect.getsource(Bot)
 
-    # RE-PARKED 2026-11-09 on COST, which the 10-21 decision never weighed:
-    # gas has the dearest book in the universe (0.73-0.75% of premium a round
-    # trip) against the thinnest measured edge (0.22%). No sample size fixes a
-    # trade that loses on arrival.
-    assert "NATURALGAS" not in Bot.PARKED_ASSETS
+    # PARKED AGAIN 2026-11-14, by commander directive, and this rail used to
+    # assert the opposite. Gas has the dearest book in the universe
+    # (0.73-0.75% of premium a round trip) against the thinnest measured edge
+    # (0.22%), so no sample size fixes a trade that loses on arrival - the
+    # 11-09 reasoning, which the 10-21 decision never weighed. It was traded
+    # anyway for three more weeks to find out, and the record answered: 37
+    # closed positions, gross +2,312, net about -674 after charges.
+    assert "NATURALGAS" in Bot.PARKED_ASSETS
 
     # BOTH DECISIONS STAY IN THE SOURCE. The 10-21 reasoning was "data, not
     # edge" - and it is satisfied rather than overruled, because a parked
@@ -138,7 +141,9 @@ def test_gas_trades_and_all_three_decisions_are_recorded():
     from hokage.research import funded_cells
 
     assert "NATURALGAS" not in funded_cells.funded_assets()
-    assert "NATURALGAS" in funded_cells.TRADED_FOR_THE_RECORD
+    assert "NATURALGAS" in funded_cells.PARKED_FOR_COST
+    assert funded_cells.TRADED_FOR_THE_RECORD == {}, (
+        "the category stays, empty, for the next directive of its shape")
     assert "-0.239 t-1.91" in src or "-1.91" in src, (
         "the measurement against gas must stay visible beside the reversal")
 

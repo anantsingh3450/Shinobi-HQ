@@ -305,10 +305,11 @@ def test_the_funded_set_is_exactly_the_set_that_beats_its_cost():
 
 
 def test_gas_is_in_the_table_and_does_not_beat_its_cost():
-    """Traded by directive, for the tape. The measurement stands against it
-    and stays visible."""
+    """Traded by directive for the tape until 2026-11-14, then parked on what
+    the tape showed. The measurement never moved and stays visible; only the
+    category it sits in did."""
     assert funded_cells.beats_its_cost("NATURALGAS") is False
-    assert "NATURALGAS" in funded_cells.TRADED_FOR_THE_RECORD
+    assert "NATURALGAS" in funded_cells.PARKED_FOR_COST
     assert not funded_cells.is_funded_asset("NATURALGAS")
 
 

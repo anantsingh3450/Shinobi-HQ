@@ -77,8 +77,12 @@ def test_the_parked_set_is_exactly_what_was_decided():
     # GAS WAS RE-PARKED AND UN-PARKED AGAIN THE SAME DAY, by commander
     # directive, to keep accumulating a record. The measurement against it is
     # unchanged and is kept beside it in PARKED_ASSETS.
+    # AND PARKED FOR GOOD ON 2026-11-14 by commander directive, once the
+    # record that directive bought had been read: 37 closed gas positions,
+    # gross +2,312, net about -674 after charges, and no entry module
+    # clearing t=2 at the horizon the holds actually run.
     assert set(AutonomousTradingBot.PARKED_ASSETS) == {
-        "CRUDEOIL", "BANKNIFTY", "SILVERM"}
+        "CRUDEOIL", "BANKNIFTY", "SILVERM", "NATURALGAS"}
 
     # UNPARKED IS NOT FUNDED, and this is where the two could silently drift
     # into one. What the scan loop reaches is the funded family PLUS whatever
@@ -90,6 +94,10 @@ def test_the_parked_set_is_exactly_what_was_decided():
     scannable = universe - set(AutonomousTradingBot.PARKED_ASSETS)
     assert scannable == (funded_cells.funded_assets()
                          | set(funded_cells.TRADED_FOR_THE_RECORD))
+    # Since 2026-11-14 nothing is traded for the record, so the two sets
+    # coincide. The arithmetic above stays written out, because them
+    # coinciding is a fact about today and not the rule.
+    assert scannable == {"NIFTY", "SENSEX", "GOLDM"}
     assert not (funded_cells.funded_assets()
                 & set(funded_cells.TRADED_FOR_THE_RECORD)), (
         "an asset cannot be both funded on edge and traded despite it")

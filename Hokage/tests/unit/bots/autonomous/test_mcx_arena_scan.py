@@ -16,6 +16,25 @@ from integrations.brokers.models import AccountBalance, ExecutionContext, Execut
 from hokage.memory.resolver import PathResolver
 
 
+def _live_mcx() -> set[str]:
+    """The MCX assets the scan loop actually walks: the universe less whatever
+    is parked.
+
+    THIS USED TO BE THE LITERAL {"NATURALGAS", "GOLDM"}. Parking gas on
+    2026-11-14 broke three journal rails that are not about gas at all - they
+    assert that a league-wide denial (past the cutoff, no chest, exchange
+    shut) leaves a trace per asset. The lineup is incidental to that claim, so
+    it is derived; and it is asserted non-empty, because an empty expectation
+    would let every one of them pass while journaling nothing.
+    """
+    from bots.strategy.mcx_portfolio import MCX_UNIVERSE
+
+    live = {str(a).upper() for a in MCX_UNIVERSE} - set(
+        AutonomousTradingBot.PARKED_ASSETS)
+    assert live, "no MCX asset is unparked - these journal rails prove nothing"
+    return live
+
+
 @pytest.fixture
 def mock_orchestrator_with_mcx():
     orch = MagicMock()
@@ -205,7 +224,7 @@ def test_the_after_cutoff_standdown_reaches_the_journal(mock_orchestrator_with_m
         bot._now_ist = lambda: datetime(2026, 7, 21, 22, 45, tzinfo=timezone.utc)
         bot._scan_and_enter_mcx_opportunities()
         assert records, "the 22:30 stand-down must reach the journal"
-        assert {r.asset for r in records} == {"NATURALGAS", "GOLDM"}
+        assert {r.asset for r in records} == _live_mcx()
         assert "shut for the day" in records[0].reasons[0]
         assert "22:30" in records[0].reasons[0]
 
@@ -219,7 +238,9 @@ def test_the_after_cutoff_standdown_reaches_the_journal(mock_orchestrator_with_m
         # The morning half of the same branch keeps its own slot.
         bot._now_ist = lambda: datetime(2026, 7, 21, 9, 0, tzinfo=timezone.utc)
         bot._scan_and_enter_mcx_opportunities()
-        assert len(records) == before + 2
+        # One row per live MCX asset, derived rather than counted by hand -
+        # this read `before + 2` until gas was parked on 2026-11-14.
+        assert len(records) == before + len(_live_mcx())
         assert "not open yet" in records[-1].reasons[0]
 
 
@@ -244,7 +265,7 @@ def test_an_empty_chest_no_longer_stands_the_arena_down_silently(mock_orchestrat
         bot._scan_and_enter_mcx_opportunities()
 
         orch.mcx_venue.place_order.assert_not_called()
-        assert {r.asset for r in records} == {"NATURALGAS", "GOLDM"}
+        assert {r.asset for r in records} == _live_mcx()
         assert "400" in records[0].reasons[0]
         assert "stood down" in records[0].reasons[0]
 
@@ -293,7 +314,7 @@ def test_a_shut_exchange_no_longer_denies_the_league_in_silence(
 
         orch.mcx_venue.place_order.assert_not_called()
         assert records, "a shut exchange must not deny the league in silence"
-        assert {r.asset for r in records} == {"NATURALGAS", "GOLDM"}
+        assert {r.asset for r in records} == _live_mcx()
         assert "not open for trading" in records[0].reasons[0]
 
         # Once a day, not once a cycle: session_coverage counts these rows.
