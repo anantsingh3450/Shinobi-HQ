@@ -35,11 +35,25 @@ def main() -> int:
         print(f"LIVE {profile.get('user_name', '')}".strip())
         return 0
     except Exception as exc:
-        message = str(exc).lower()
-        if any(tag in message for tag in ("token", "auth", "session", "api_key", "forbidden", "403")):
-            print("EXPIRED")
-        else:
-            print("UNREACHABLE")
+        # ASK THE CLASSIFIER, DO NOT GREP THE MESSAGE.
+        #
+        # This used to match "token", "auth", "session", "api_key", "forbidden"
+        # and "403" against the lowercased text, with UNREACHABLE as the
+        # fallback - and both halves of that were wrong in the same way the
+        # two bugs of 2026-11-13 and 2026-11-14 were wrong.
+        #
+        #   * A substring match breaks the day Zerodha rewords an error, and
+        #     silently: nothing fails, the verdict just flips.
+        #   * The FALLBACK POINTED THE QUIET WAY. An auth failure this list did
+        #     not recognise came out as UNREACHABLE, so the one caller that
+        #     exists to ask "does he still need to log in?" was told the line
+        #     was down. Silence on a dead token is a blind session; a needless
+        #     login is thirty seconds. `is_transport_failure` is asymmetric for
+        #     exactly this reason and documents why, so the question is asked
+        #     there rather than re-decided here.
+        from integrations.brokers.kite_connection import is_transport_failure
+
+        print("UNREACHABLE" if is_transport_failure(exc) else "EXPIRED")
         return 1
 
 

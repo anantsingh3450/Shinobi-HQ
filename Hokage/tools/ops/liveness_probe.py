@@ -105,8 +105,44 @@ STOP_MARKER = BRAIN / "state" / "stopped_deliberately.json"
 MARKET_OPEN = time(9, 0)
 MARKET_CLOSE = time(23, 30)
 
+#: THE PRE-OPEN WINDOW, added 2026-11-14, and it watches ONE of the two
+#: failures rather than both.
+#:
+#: WHY IT EXISTS. On 2026-11-14 the access token expired at 05:05 and nothing
+#: said so until the next boot at 07:01. Work out what this probe would have
+#: done about it even working perfectly: first check 09:00, three strikes at
+#: fifteen minutes, so the earliest possible message was 09:30 - with MCX
+#: open since 09:00 and NSE since 09:15. A dead token at the open cost at
+#: least half an hour of blind market before the commander could hear about
+#: it, every time, by construction.
+#:
+#: Zerodha expires an access token daily, so a session that is dead at 07:30
+#: is the NORMAL morning state and not an outage. That is exactly why it is
+#: worth saying: he has to log in before the open on every trading day, and
+#: 07:30 leaves ninety minutes to do it. `assess` still speaks once per
+#: outage and re-arms on recovery, so this is ONE message a morning, cleared
+#: the moment he logs in - not a repeating nag.
+#:
+#: IT WATCHES THE SESSION AND NOT THE PROCESS. Before 08:45 the Morning Start
+#: task has not run yet, so a dashboard that does not answer is a bot that is
+#: SUPPOSED to be starting shortly, and an overnight death self-heals at 08:45
+#: without anyone being woken. Alarming on that would be the 2026-08-24 false
+#: "Hokage is dead" again, and this time every single morning.
+PRE_OPEN = time(7, 0)
+
+#: The scheduler's window, as the probe understands it. The task's own trigger
+#: is built from these by tools/ops/Register-LivenessWatch.ps1 - a rail below
+#: holds the two together, because the trigger was registered BY HAND until
+#: 2026-11-14 and nothing in the repository knew what window it covered.
+WATCH_START = PRE_OPEN
+WATCH_END = time(23, 45)
+
 #: Consecutive bad checks before anything is said.
 STRIKES = 3
+
+#: Written into Telegram messages. A literal newline rather than an escape so
+#: that a source rail reading this file cannot mistake the text for code.
+NL = chr(10)
 
 #: Seconds to wait for the dashboard. Generous: a busy scan can block the
 #: Flask thread briefly, and calling that "dead" is the false alarm again.
@@ -139,11 +175,96 @@ class State:
         }, indent=2), encoding="utf-8")
 
 
+def shut_all_day(now: datetime) -> bool:
+    """Does the calendar POSITIVELY say every segment is shut today?
+
+    The weekday test below catches Saturdays and Sundays and always did. It
+    does not catch Diwali, and a false "HOKAGE IS NOT TRADING" on a holiday is
+    the same noise that the whole file is built to avoid - the more so now
+    that the pre-open window would ask him to log in for a market that is not
+    going to open.
+
+    `nothing_trades` is the one place that comparison is allowed to live, and
+    it answers True ONLY for a day the calendar positively knows is shut.
+    Outside the data it answers False and every alarm keeps firing, which is
+    the only safe direction for a watchdog: an unmaintained calendar must go
+    back to being noisy, never to being quiet. The import is guarded for the
+    same reason the resolver's is - a watchdog that cannot start because the
+    code it watches fails to import is worse than no watchdog - and a failure
+    here leaves the alarm ON.
+    """
+    try:
+        from hokage.memory import trading_calendar
+    except Exception:  # pragma: no cover - degraded, but still a watchdog
+        return False
+    try:
+        return bool(trading_calendar.nothing_trades(now.date()))
+    except Exception:  # pragma: no cover
+        return False
+
+
 def in_market_hours(now: datetime) -> bool:
     """MCX trades Monday to Friday. A weekend silence is not an outage."""
     if now.weekday() >= 5:
         return False
+    if shut_all_day(now):
+        return False
     return MARKET_OPEN <= now.time() < MARKET_CLOSE
+
+
+def in_pre_open(now: datetime) -> bool:
+    """The 07:00-09:00 run-up, on a day something is going to trade.
+
+    Deliberately NOT part of `in_market_hours`: the two windows alarm about
+    different things, and merging them would either wake him for a process
+    that is supposed to be down or stay quiet about the token.
+    """
+    if now.weekday() >= 5:
+        return False
+    if shut_all_day(now):
+        return False
+    return PRE_OPEN <= now.time() < MARKET_OPEN
+
+
+#: Session verdicts that a login actually fixes. Everything else gets a
+#: different headline, and that distinction is the whole of the lesson from
+#: 2026-11-13: a dropped hotspot shouted "TOKEN EXPIRED, log in again" for
+#: forty minutes while the token was perfectly good. An alarm that demands the
+#: wrong remedy is worse than one that admits it does not know, because he acts
+#: on it - and the first thing a wrong login demand costs is trust in the next
+#: real one.
+_LOGIN_FIXES = ("EXPIRED", "NO_CREDENTIALS")
+
+
+def pre_open_message(now: datetime, session: str) -> str:
+    """What to say in the run-up, and the remedy has to match the fault.
+
+    Three different faults arrive here wearing one shape:
+        EXPIRED        the daily token death          -> he logs in
+        NO_CREDENTIALS nothing configured at all      -> he logs in
+        UNREACHABLE    the line to Zerodha is down    -> no login helps
+        UNKNOWN        the check itself did not run   -> neither is known
+    """
+    if session == "EXPIRED":
+        detail = "the Zerodha session has EXPIRED"
+    elif session == "NO_CREDENTIALS":
+        detail = "no broker credentials are configured"
+    elif session == "UNREACHABLE":
+        detail = "the line to Zerodha is DOWN - the session itself may be fine"
+    else:
+        detail = f"the broker session check could not run ({session})"
+
+    stakes = (f"MCX opens at {MARKET_OPEN:%H:%M} and NSE at 09:15. Hokage is "
+              f"running and will scan a market he cannot see until this is "
+              f"fixed.")
+
+    if session in _LOGIN_FIXES:
+        return (f"LOG IN BEFORE THE OPEN.{NL}{NL}{detail}.{NL}{NL}{stakes}"
+                f"{NL}{NL}Dashboard: http://127.0.0.1:5000 -> "
+                f"'Login to Zerodha'.")
+    return (f"CHECK THE CONNECTION BEFORE THE OPEN.{NL}{NL}{detail}.{NL}{NL}"
+            f"{stakes}{NL}{NL}Do NOT start by logging in - check the network "
+            f"first, then ask: python tools/check_broker_session.py")
 
 
 def mark_stopped(reason: str = "stopped on purpose", path: Path | None = None) -> None:
@@ -200,6 +321,27 @@ def assess(now: datetime, reachable: bool, session: str, state: State,
             return ("Hokage is back. Dashboard answering and the broker session "
                     "is live."), state
         return "", state
+
+    # THE PRE-OPEN WINDOW. Session only, and a separate message, because
+    # "log in before the open" and "Hokage is dead" are different requests of
+    # the commander and the second one is not true at 07:30.
+    if in_pre_open(now):
+        if not reachable:
+            # He boots at 08:45. Being down at 07:30 is not yet a fault, and
+            # strikes are reset so that 09:00 starts clean on a bot that is
+            # merely still starting.
+            state.strikes = 0
+            return "", state
+
+        state.strikes += 1
+        state.last_reason = f"pre-open: broker session is {session}"
+        if state.strikes < STRIKES or state.alerted:
+            return "", state
+
+        state.alerted = True
+        state.history.append({"at": now.isoformat(), "event": "pre_open_session",
+                              "reason": state.last_reason})
+        return pre_open_message(now, session), state
 
     if not in_market_hours(now):
         # Do not accumulate strikes overnight; the first in-hours check should

@@ -45,6 +45,19 @@ NIGHT = datetime(2026, 8, 27, 4, 14)
 SATURDAY = datetime(2026, 8, 29, 14, 30)
 #: 20:15 IST on EIA Thursday — the week's one scheduled gas event.
 EIA_HOUR = datetime(2026, 8, 27, 20, 15)
+#: 07:30 on the same Thursday: inside the pre-open window, 90 minutes before
+#: MCX opens. The token dies daily around 05:00-07:30, so this is when the
+#: commander can still do something about it.
+PRE_OPEN_HOUR = datetime(2026, 8, 27, 7, 30)
+#: 06:00: before the window. Nothing is watched yet.
+TOO_EARLY = datetime(2026, 8, 27, 6, 0)
+#: Christmas 2026 falls on a Friday and the calendar positively knows BOTH
+#: segments are shut. A weekday the weekday test cannot catch.
+HOLIDAY = datetime(2026, 12, 25, 14, 30)
+HOLIDAY_PRE_OPEN = datetime(2026, 12, 25, 7, 30)
+#: A Tuesday past the end of the calendar's data. `anything_trades` answers
+#: None here, and the alarm must stay ON.
+UNCOVERED = datetime(2027, 6, 15, 14, 30)
 
 
 def run(now, reachable, session, state=None, times=1):
@@ -167,6 +180,182 @@ def test_the_eia_hour_is_inside_the_watched_window():
 ])
 def test_the_watched_window_matches_mcx_hours(hour, watched):
     assert lp.in_market_hours(datetime(2026, 8, 27, hour, 15)) is watched
+
+
+@pytest.mark.parametrize("hour,pre_open", [
+    (4, False), (6, False), (7, True), (8, True), (9, False), (14, False),
+])
+def test_the_pre_open_window_is_the_run_up_only(hour, pre_open):
+    assert lp.in_pre_open(datetime(2026, 8, 27, hour, 15)) is pre_open
+
+
+def test_the_two_windows_never_overlap():
+    """They alarm about different things. A clock that is in both would give
+    the session two chances to speak and the process a contradiction."""
+    for hour in range(24):
+        for minute in (0, 15, 30, 45):
+            now = datetime(2026, 8, 27, hour, minute)
+            assert not (lp.in_pre_open(now) and lp.in_market_hours(now)), now
+
+
+# ========================================= the pre-open window (2026-11-14)
+def test_a_dead_token_alarms_before_the_open():
+    """THE GAP THIS CLOSES. On 2026-11-14 the token expired at 05:05 and the
+    probe's first check of the day was 09:00 — three strikes later, 09:30,
+    with MCX open since 09:00 and NSE since 09:15."""
+    msg, _ = run(PRE_OPEN_HOUR, True, "EXPIRED", times=lp.STRIKES)
+    assert msg
+
+
+def test_the_pre_open_message_asks_for_a_login_not_a_restart():
+    """At 07:30 Hokage is fine and the token is not. Telling him Hokage is
+    dead would be false, and telling him to restart would be useless."""
+    msg, _ = run(PRE_OPEN_HOUR, True, "EXPIRED", times=lp.STRIKES)
+    assert "LOG IN BEFORE THE OPEN" in msg
+    assert "NOT TRADING" not in msg
+    assert "Start-Hokage" not in msg
+    assert "EXPIRED" in msg
+
+
+def test_the_pre_open_window_does_not_watch_the_process():
+    """He boots at 08:45. A dashboard that does not answer at 07:30 is a bot
+    that is SUPPOSED to be starting shortly, and an overnight death heals
+    itself at 08:45 without waking anyone. Alarming here would be the
+    2026-08-24 false 'Hokage is dead' again — every single morning."""
+    msg, state = run(PRE_OPEN_HOUR, False, "UNKNOWN", times=20)
+    assert msg == ""
+    assert state.strikes == 0
+
+
+def test_the_pre_open_alarm_speaks_once_a_morning():
+    """Nine checks between 07:00 and 09:00. Nine messages is how a log stops
+    being read."""
+    _, state = run(PRE_OPEN_HOUR, True, "EXPIRED", times=lp.STRIKES)
+    msg, _ = run(PRE_OPEN_HOUR, True, "EXPIRED", state=state, times=10)
+    assert msg == ""
+
+
+def test_one_missed_pre_open_check_says_nothing():
+    msg, _ = run(PRE_OPEN_HOUR, True, "EXPIRED", times=lp.STRIKES - 1)
+    assert msg == ""
+
+
+def test_logging_in_clears_the_pre_open_alarm_and_re_arms_it():
+    _, state = run(PRE_OPEN_HOUR, True, "EXPIRED", times=lp.STRIKES)
+    msg, state = run(PRE_OPEN_HOUR, True, "LIVE Anant", state=state)
+    assert "back" in msg
+    assert not state.alerted and state.strikes == 0
+    msg, _ = run(PRE_OPEN_HOUR, True, "EXPIRED", state=state, times=lp.STRIKES)
+    assert msg, "tomorrow's expiry must alarm again"
+
+
+def test_the_pre_open_alarm_does_not_repeat_itself_at_the_open():
+    """One outage, one message. Having alarmed at 07:30 it must not alarm
+    again at 09:30 about the same dead token."""
+    _, state = run(PRE_OPEN_HOUR, True, "EXPIRED", times=lp.STRIKES)
+    msg, _ = run(TRADING, True, "EXPIRED", state=state, times=lp.STRIKES)
+    assert msg == ""
+
+
+def test_nothing_is_said_before_the_pre_open_window():
+    msg, _ = run(TOO_EARLY, True, "EXPIRED", times=20)
+    assert msg == ""
+
+
+def test_the_pre_open_window_is_silent_at_the_weekend():
+    msg, _ = run(datetime(2026, 8, 29, 7, 30), True, "EXPIRED", times=20)
+    assert msg == ""
+
+
+def test_three_strikes_at_fifteen_minutes_fit_before_the_open():
+    """The window is SIZED by the strike count. Three consecutive checks at
+    fifteen minutes is forty-five, so a token found dead at 07:00 is reported
+    by 07:45 with over an hour to spare. Raising STRIKES or widening the
+    interval without widening the window would push the first message past
+    09:00 and quietly restore the gap this was built to close."""
+    open_min = lp.MARKET_OPEN.hour * 60 + lp.MARKET_OPEN.minute
+    start_min = lp.PRE_OPEN.hour * 60 + lp.PRE_OPEN.minute
+    assert open_min - start_min >= lp.STRIKES * 15 + 30
+
+
+# ============================================== the calendar, and unknown days
+def test_a_confirmed_holiday_is_silent_in_both_windows():
+    """The weekday test catches Saturdays. It does not catch Christmas, and
+    asking him to log in for a market that will not open is the noise this
+    whole file exists to avoid."""
+    assert lp.shut_all_day(HOLIDAY)
+    assert lp.in_market_hours(HOLIDAY) is False
+    assert lp.in_pre_open(HOLIDAY_PRE_OPEN) is False
+    assert run(HOLIDAY, False, "UNKNOWN", times=20)[0] == ""
+    assert run(HOLIDAY_PRE_OPEN, True, "EXPIRED", times=20)[0] == ""
+
+
+def test_an_uncovered_day_still_alarms():
+    """ABSENT IS NOT FALSE. Past the end of the calendar's data
+    `anything_trades` answers None, and an unmaintained calendar must go back
+    to being noisy — never to being quiet."""
+    assert lp.shut_all_day(UNCOVERED) is False
+    assert lp.in_market_hours(UNCOVERED) is True
+    assert run(UNCOVERED, False, "UNKNOWN", times=lp.STRIKES)[0]
+
+
+def test_a_calendar_that_will_not_import_leaves_the_alarm_on(monkeypatch):
+    """A watchdog that cannot start because the code it watches fails to
+    import is worse than no watchdog. The failure direction is ON.
+
+    Blocking the PARENT package, not the submodule: `hokage.memory` is
+    already imported by the time this runs and carries `trading_calendar` as
+    an attribute, so poisoning the submodule's sys.modules entry does not
+    stop `from hokage.memory import trading_calendar` resolving it - a first
+    version of this test passed on a calendar that imported fine.
+    """
+    monkeypatch.setitem(sys.modules, "hokage.memory", None)
+    assert lp.shut_all_day(HOLIDAY) is False
+    assert lp.in_market_hours(HOLIDAY) is True
+
+
+def test_a_calendar_that_raises_leaves_the_alarm_on(monkeypatch):
+    from hokage.memory import trading_calendar
+
+    def boom(_day):
+        raise RuntimeError("calendar table is corrupt")
+
+    monkeypatch.setattr(trading_calendar, "nothing_trades", boom)
+    assert lp.shut_all_day(HOLIDAY) is False
+    assert lp.in_market_hours(HOLIDAY) is True
+
+
+# ================================ the schedule is no longer only in Windows
+def _ps1_code() -> str:
+    """The registration script with its COMMENTS STRIPPED.
+
+    A text rail fires on the prose explaining the trap it guards — that cost
+    four false hits on 2026-11-09. The header of that script necessarily
+    quotes the old 09:00-23:30 window to explain what went wrong, so the rails
+    below must not read it."""
+    src = (ROOT / "tools" / "ops" / "Register-LivenessWatch.ps1").read_text(
+        encoding="utf-8")
+    lines = [ln for ln in src.splitlines() if not ln.lstrip().startswith("#")]
+    code = chr(10).join(lines)
+    assert "New-ScheduledTaskTrigger" in code, "stripped too much"
+    return code
+
+
+def test_the_watched_window_covers_both_alarms():
+    assert lp.WATCH_START <= lp.PRE_OPEN
+    assert lp.WATCH_END >= lp.MARKET_CLOSE
+
+
+def test_the_registration_script_takes_the_window_from_the_probe():
+    """THE TRIGGER WAS REGISTERED BY HAND and nothing in the repository knew
+    what window it covered. It was 09:00-23:30 while the probe's own
+    constants said something unrelated — two numbers with no link, and the
+    one that mattered lived in a Task Scheduler database nobody reads."""
+    code = _ps1_code()
+    assert "WATCH_START" in code and "WATCH_END" in code
+    for restated in ("09:00", "23:30", "23:45", "07:00"):
+        assert restated not in code, (
+            f"{restated} is restated in the script; it must come from the probe")
 
 
 # ------------------------------------------------------------- it never acts
