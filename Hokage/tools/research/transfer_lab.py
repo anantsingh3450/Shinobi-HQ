@@ -139,15 +139,34 @@ def _ist(stamp: str) -> str:
     return (moment + IST_OFFSET).strftime("%Y-%m-%d %H:%M:%S")
 
 
+#: The one spelling of "this row is a real trade". A reader that wants the
+#: RECORD must carry it; see tests/unit/tools/test_the_record_excludes_phantoms.py
+NOT_PHANTOM = ("   AND (failure_reason IS NULL "
+               "OR failure_reason NOT LIKE 'PHANTOM%')")
+
+
 def rows() -> list[dict]:
     """One record per closed option position that has an archived path."""
     bars = Bars()
     out: list[dict] = []
     with _conn("hokage.db") as hk:
+        # PHANTOMS EXCLUDED, and until 2026-11-30 they were not. The
+        # 2026-07-15 reduce-only runaway left 292 rows in `positions`, and
+        # every one of them passes the three conditions above: status CLOSED,
+        # entry_price > 0, current_price > 0. So this lab was reading 425 rows
+        # of which 68% were an accounting artifact of a bug, and it is the lab
+        # that priced the transfer constant the FUNDING decision was made on.
+        #
+        # The tag is the filter. Not `realized_pnl <> 0` - 84 of the 292 carry
+        # non-zero PnL that the tag itself calls "churn between phantom
+        # positions, not trading", so that test keeps exactly the rows that
+        # distort a total. Not a date either: a date filter is correct only
+        # until the second cascade.
         positions = hk.execute(
             "SELECT market, entry_price, current_price, realized_pnl, opened_at,"
             " closed_at, strategy_id FROM positions WHERE status = 'CLOSED'"
             " AND entry_price > 0 AND current_price > 0 AND closed_at IS NOT NULL"
+            + NOT_PHANTOM +
             " ORDER BY opened_at").fetchall()
 
     with _conn("candles.db") as cd:

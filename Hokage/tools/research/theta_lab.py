@@ -254,19 +254,28 @@ def hold_minutes() -> dict[str, dict]:
     import re
     import sqlite3
 
+    NOT_PHANTOM = ("   AND (failure_reason IS NULL "
+                   "OR failure_reason NOT LIKE 'PHANTOM%')")
+
     path = brain_root() / "hokage.db"
     if not path.exists():
         return {}
     con = sqlite3.connect(str(path))
     try:
+        # PHANTOMS EXCLUDED (2026-11-30). 292 of the 425 rows here are the
+        # 2026-07-15 reduce-only runaway, opened and closed within the same
+        # minute, so they were dragging the measured hold time towards zero -
+        # 68% of the sample, every one of it a bug's bookkeeping.
         rows = con.execute(
             "SELECT market, (julianday(closed_at) - julianday(opened_at)) "
             "       * 24 * 60 "
             "FROM positions "
-            "WHERE closed_at IS NOT NULL AND opened_at IS NOT NULL").fetchall()
+            "WHERE closed_at IS NOT NULL AND opened_at IS NOT NULL"
+            + NOT_PHANTOM).fetchall()
         overnight = con.execute(
             "SELECT COUNT(*) FROM positions WHERE closed_at IS NOT NULL "
-            "AND date(closed_at) != date(opened_at)").fetchone()[0]
+            "AND date(closed_at) != date(opened_at)"
+            + NOT_PHANTOM).fetchone()[0]
     finally:
         con.close()
 
