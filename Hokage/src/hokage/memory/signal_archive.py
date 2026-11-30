@@ -71,6 +71,7 @@ CREATE TABLE IF NOT EXISTS auction_signals (
     reason      TEXT,
     option_symbol  TEXT,
     option_premium REAL,
+    block_reason   TEXT,
     PRIMARY KEY (scanned_at, symbol, strategy_id)
 );
 CREATE INDEX IF NOT EXISTS idx_auction_signals_cell
@@ -90,6 +91,11 @@ def db_path() -> Path:
 _ADDED_COLUMNS = (
     ("option_symbol", "TEXT"),
     ("option_premium", "REAL"),
+    # 2026-11-30. `reason` holds why a module FIRED. Nothing held why a
+    # winner then failed to become a position, so the one question this
+    # table sits closest to could only be answered by joining
+    # `no_trade_decisions` on timestamps and reading prose.
+    ("block_reason", "TEXT"),
 )
 
 
@@ -193,22 +199,37 @@ def remember_scan(
 
 
 def mark_filled(symbol: str, strategy_id: str, scanned_at: str,
-                filled: bool) -> bool:
-    """Record whether the winner's order actually became a position.
+                filled: bool, reason: str | None = None) -> bool:
+    """Record whether the winner's order actually became a position, and when
+    it did not, WHY.
 
     WINNING IS NOT FILLING. A winner still faces the bias veto, the
     correlation cap, the IV guard and affordability — on 2026-10-26 the gas
     winner was blocked by "underlying tape is MIXED" after winning. A study
     that treats every winner as a trade is measuring a different system.
+
+    THAT PARAGRAPH WAS WRITTEN HERE AND THEN NOT ACTED ON. Until 2026-11-30
+    this function had exactly one caller and it only ever passed True, so a
+    blocked winner left `filled` NULL — not 0 — and NULL is what the column
+    also means before anyone asks. Measured that day across the commodity
+    league: 186 auctions won, 24 stamped filled, and `filled = 0` appearing
+    ZERO times in 3,960 rows. 162 refusals that the archive could not
+    distinguish from rows it had not got to yet: absent is not false.
+
+    So a non-fill is now stamped explicitly, with the reason its own branch
+    already had in hand. `reason` is free text because the branches are prose
+    and pretending otherwise would mean inventing a taxonomy for ten call
+    sites, which is how a taxonomy ends up lying.
     """
     try:
         with connect() as conn:
             before = conn.total_changes
             conn.execute(
-                "UPDATE auction_signals SET filled = ? WHERE scanned_at = ? "
-                "AND symbol = ? AND strategy_id = ?",
-                (1 if filled else 0, scanned_at, str(symbol).upper(),
-                 str(strategy_id)))
+                "UPDATE auction_signals SET filled = ?, block_reason = ? "
+                "WHERE scanned_at = ? AND symbol = ? AND strategy_id = ?",
+                (1 if filled else 0,
+                 (str(reason)[:400] if (reason and not filled) else None),
+                 scanned_at, str(symbol).upper(), str(strategy_id)))
             return conn.total_changes > before
     except sqlite3.Error:
         return False

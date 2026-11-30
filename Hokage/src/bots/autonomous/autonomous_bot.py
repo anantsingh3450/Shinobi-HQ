@@ -6892,6 +6892,31 @@ class AutonomousTradingBot:
             logger.error(f"Failed to scan opportunity for {symbol}: {exc}")
             return {"blocked_reason": f"Scan pipeline error for {symbol}: {exc}"}
 
+    def _stamp_not_filled(self, symbol: str, strategy_id: str | None,
+                          scan_stamp: str | None, reason: str) -> None:
+        """A WINNER DID NOT BECOME A POSITION. Say so, and say why.
+
+        Ten branches sit between winning an asset and holding it — the bias
+        veto, no live price, the correlation cap, a missing ATR, the daily
+        churn cap, options routing, an exhausted chest, and three order
+        failures. Every one already had its reason as a string for the log;
+        none of them reached the archive, so `auction_signals.filled` stayed
+        NULL and the 2026-11-30 measurement had to recover the reasons by
+        joining `no_trade_decisions` on timestamps and matching prose.
+
+        INSTRUMENTATION MUST NEVER BREAK TRADING, so every failure here is
+        swallowed to debug. A missing archive row costs a measurement; an
+        exception on this path would cost the exit that follows it.
+        """
+        if not scan_stamp or not strategy_id:
+            return
+        try:
+            from hokage.memory import signal_archive
+            signal_archive.mark_filled(symbol, strategy_id, scan_stamp,
+                                       False, reason)
+        except Exception as exc:          # pragma: no cover - never fatal
+            logger.debug(f"Could not stamp the non-fill for {symbol}: {exc}")
+
     #: MCX Arena entry window (commander-approved 2026-07-18): the exchange
     #: itself trades 09:00-23:30 IST; Hokage opens entries at 09:30 (after a
     #: short observation window, same discipline as the index open) and takes
@@ -7163,6 +7188,8 @@ class AutonomousTradingBot:
                 # units Hokage trades. Written after the journal, so an
                 # experiment cannot cost the decision its audit row.
                 self._start_shadow_path(symbol, _scan_stamp, conduct_reason)
+                self._stamp_not_filled(symbol, selected_sid, _scan_stamp,
+                                       f"conduct: {conduct_reason}")
                 continue
 
             try:
@@ -7172,6 +7199,8 @@ class AutonomousTradingBot:
                 entry_price, valid_price = 0.0, False
             if not valid_price:
                 logger.info(f"MCX Arena: no valid live price for {symbol}; standing aside.")
+                self._stamp_not_filled(symbol, selected_sid, _scan_stamp,
+                                       "no valid live price")
                 continue
 
             # Correlation cap: ENERGY (crude/natgas) and PRECIOUS (gold/silver
@@ -7200,6 +7229,8 @@ class AutonomousTradingBot:
             if not cluster_ok:
                 logger.info(f"MCX Arena entry blocked for {symbol}: {cluster_reason}")
                 self._journal_no_trade(symbol, [cluster_reason])
+                self._stamp_not_filled(symbol, selected_sid, _scan_stamp,
+                                       f"correlation cap: {cluster_reason}")
                 continue
 
             side = OrderSide.BUY if direction == "long" else OrderSide.SELL
@@ -7240,6 +7271,8 @@ class AutonomousTradingBot:
                     "reason": "NoATR: thesis stop cannot be sized",
                     "timestamp": datetime.now(timezone.utc).isoformat(),
                 })
+                self._stamp_not_filled(symbol, selected_sid, _scan_stamp,
+                                       "NoATR: thesis stop cannot be sized")
                 continue
 
             _playbook_id = f"MCX_{selected_strat['name']}"
@@ -7253,6 +7286,8 @@ class AutonomousTradingBot:
                     "reason": f"DailyCap: {_cap_reason}",
                     "timestamp": datetime.now(timezone.utc).isoformat(),
                 })
+                self._stamp_not_filled(symbol, selected_sid, _scan_stamp,
+                                       f"daily churn cap: {_cap_reason}")
                 continue
 
             resolved_exch = self.orchestrator.session_manager.resolve_exchange(symbol)
@@ -7270,6 +7305,8 @@ class AutonomousTradingBot:
 
             if not OptionsRouter.routes(symbol):
                 logger.warning(f"MCX Arena: {symbol} is not options-routed; skipping (never trade spot/futures).")
+                self._stamp_not_filled(symbol, selected_sid, _scan_stamp,
+                                       "not options-routed")
                 continue
             try:
                 cash_for_premium = float(venue.get_account_balance().cash)
@@ -7285,6 +7322,8 @@ class AutonomousTradingBot:
                 )
             except OptionsRoutingError as e:
                 logger.warning(f"MCX Arena: options routing blocked entry for {symbol}: {e}")
+                self._stamp_not_filled(symbol, selected_sid, _scan_stamp,
+                                       f"options routing: {e}")
                 bus.publish("OPPORTUNITY_REJECTED", {"symbol": symbol, "reason": f"OptionsRouter: {e}", "timestamp": datetime.now(timezone.utc).isoformat()})
                 continue
 
@@ -7295,18 +7334,30 @@ class AutonomousTradingBot:
                     f"MCX Arena: war chest exhausted for {selected_sid}: "
                     f"entry cost Rs{entry_cost:,.0f} exceeds remaining Rs{chest_budget:,.0f}."
                 )
+                self._stamp_not_filled(
+                    symbol, selected_sid, _scan_stamp,
+                    f"war chest exhausted: cost {entry_cost:.0f} > "
+                    f"remaining {chest_budget:.0f}")
                 continue
 
             try:
                 resp = venue.place_order(req)
             except Exception as e:
                 logger.error(f"MCX Arena: exception during place_order for {symbol}: {e}")
+                self._stamp_not_filled(symbol, selected_sid, _scan_stamp,
+                                       f"place_order raised: {e}")
                 resp = None
             if resp is None:
                 logger.warning(f"MCX Arena: order for {symbol} returned None; skipping tracking.")
+                self._stamp_not_filled(symbol, selected_sid, _scan_stamp,
+                                       "order returned None")
                 continue
             if str(getattr(resp, "status", "")).upper() in ("REJECTED", "CANCELLED", "ERROR", "FAILED"):
                 logger.error(f"MCX Arena: order for {symbol} REJECTED: {getattr(resp, 'error_message', 'unknown')}")
+                self._stamp_not_filled(
+                    symbol, selected_sid, _scan_stamp,
+                    f"order {str(getattr(resp, 'status', '')).upper()}: "
+                    f"{getattr(resp, 'error_message', 'unknown')}")
                 continue
 
             # THE SIGNAL BECAME A POSITION. Winning the auction did not
