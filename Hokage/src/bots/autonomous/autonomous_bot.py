@@ -2791,6 +2791,65 @@ class AutonomousTradingBot:
                     )
         return findings
 
+    def _cheapest_lot_for(self, assets: list[str]) -> tuple[float | None, str, list[str]]:
+        """The cheapest single lot any of these assets can be entered for.
+
+        Both sides are priced: a strategy that can afford a CE but not a PE can
+        still fill, so taking the CHEAPER of the two is the only test that
+        answers "can this cell ever place an order". Quotes are memoised for
+        the life of the call because the same asset is scoped to several
+        strategies and this runs at boot.
+
+        Returns (cheapest_premium_per_lot, what_it_was, unpriced_reasons).
+        A None price with reasons means COULD NOT VERIFY, never "affordable" -
+        before the open nothing prices, and a boot audit that read silence as
+        success is the whole defect this function exists to remove.
+        """
+        from bots.execution.options_router import OptionsRouter, OptionsRoutingError
+
+        cache = getattr(self, "_lot_price_cache", None)
+        if cache is None:
+            cache = self._lot_price_cache = {}
+        source = getattr(
+            getattr(self, "orchestrator", None), "price_source", None)
+        if source is None or getattr(source, "resolve_option_contract", None) is None:
+            # No chain to ask. That is UNVERIFIED, which the caller records as
+            # such - the one thing it must never become is a pass.
+            return None, "", ["no option chain available to price against"]
+        router = OptionsRouter(price_source=source)
+        best: float | None = None
+        best_label = ""
+        unpriced: list[str] = []
+        for asset in assets:
+            if not OptionsRouter.routes(asset):
+                unpriced.append(f"{asset} is not options-routed")
+                continue
+            try:
+                spot = float(source.get_price(asset))
+            except Exception as exc:
+                unpriced.append(f"{asset}: no underlying quote ({exc})")
+                continue
+            if spot <= 0:
+                unpriced.append(f"{asset}: underlying quoted {spot}")
+                continue
+            for option_type in ("CE", "PE"):
+                key = (asset, option_type, round(spot, 2))
+                if key not in cache:
+                    try:
+                        _c, _p, per_lot = router.price_one_lot(asset, option_type, spot)
+                        cache[key] = (per_lot, None)
+                    except OptionsRoutingError as exc:
+                        cache[key] = (None, str(exc))
+                    except Exception as exc:          # a provider blowing up
+                        cache[key] = (None, f"{type(exc).__name__}: {exc}")
+                per_lot, why = cache[key]
+                if per_lot is None:
+                    unpriced.append(f"{asset} {option_type}: {why}")
+                    continue
+                if best is None or per_lot < best:
+                    best, best_label = per_lot, f"{asset} {option_type}"
+        return best, best_label, unpriced
+
     def audit_strategy_chests(self) -> list[str]:
         """Name every strategy that can compete but cannot afford to fill.
 
@@ -2809,7 +2868,12 @@ class AutonomousTradingBot:
 
         Returns the human-readable findings so callers can announce them.
         """
+        from bots.execution.options_router import (
+            MAX_PREMIUM_CHEST_FRACTION, chest_ceiling,
+        )
+
         findings: list[str] = []
+        self._chest_audit_unverified: list[str] = []
         leagues = (
             ("Index Dojo", getattr(self, "strategy_portfolio", None)),
             ("MCX Arena", getattr(self, "mcx_strategy_portfolio", None)),
@@ -2819,15 +2883,50 @@ class AutonomousTradingBot:
             for strat in (portfolio.get("strategies") or {}).values():
                 if strat.get("status") == "ARCHIVED":
                     continue  # cannot trade by design; an idle chest is fine
+                name = strat.get("name", strat.get("strategy_id", "?"))
+                scope_list = list(strat.get("supported_assets") or [])
+                scope = ", ".join(scope_list) or "all assets"
                 chest = self._chest_of(strat)
-                if chest > 0:
+                if chest <= 0:
+                    findings.append(
+                        f"{league}: {name} ({strat.get('status')}) has a chest of "
+                        f"{chest:,.0f} and is scoped to {scope}. It will win auctions "
+                        f"and fill nothing."
+                    )
                     continue
-                scope = ", ".join(strat.get("supported_assets") or []) or "all assets"
-                findings.append(
-                    f"{league}: {strat.get('name', strat.get('strategy_id', '?'))} "
-                    f"({strat.get('status')}) has a chest of {chest:,.0f} and is scoped to "
-                    f"{scope}. It will win auctions and fill nothing."
-                )
+
+                # A POSITIVE CHEST IS NOT AN AFFORDABLE ONE, and until
+                # 2026-12-01 this returned here. SessionShift held 111,572 -
+                # comfortably positive - against a GOLDM lot costing 43,900,
+                # which is 39.3% of it where the cap is 33%. On 2026-11-30 it
+                # won FIVE auctions in its window and filled none, and this
+                # audit had already announced "every competing strategy can
+                # afford to trade". That sentence was false as it was written.
+                #
+                # The 2026-07-31 capital note predicted it in writing: "against
+                # a 100,000 chest and the 33% premium cap, three of the four
+                # commodities were unaffordable". Nothing was broken; nothing
+                # said it out loud either.
+                if not scope_list:
+                    continue          # unscoped: the coverage audit's business
+                ceiling = chest_ceiling(chest)
+                cheapest, label, unpriced = self._cheapest_lot_for(scope_list)
+                if cheapest is None:
+                    logger.info(
+                        "Chest audit could not price any lot for %s (%s): %s",
+                        name, scope, "; ".join(unpriced[:4]) or "no reason given")
+                    self._chest_audit_unverified.append(f"{league}: {name} ({scope})")
+                    continue
+                if cheapest > ceiling:
+                    findings.append(
+                        f"{league}: {name} ({strat.get('status')}) holds a chest of "
+                        f"{chest:,.0f} and is scoped to {scope}, but the CHEAPEST lot "
+                        f"it can buy is {label} at {cheapest:,.0f} - "
+                        f"{cheapest / chest * 100:.1f}% of the chest, where the cap is "
+                        f"{MAX_PREMIUM_CHEST_FRACTION * 100:.0f}% ({ceiling:,.0f}). It "
+                        f"will win auctions and fill nothing until the chest or the "
+                        f"instrument changes."
+                    )
         return findings
 
     #: Fields whose absence from a strategy record is not cosmetic, and what
@@ -2982,21 +3081,23 @@ class AutonomousTradingBot:
         would turn a feed hiccup into a "you can trade nothing" alarm — exactly
         the class of false alarm the blind-system work existed to kill.
         """
+        from bots.execution.options_router import OptionsRouter
+
         costs: dict[str, float] = {}
         source = getattr(self.orchestrator, "price_source", None)
-        resolver = getattr(source, "resolve_option_contract", None)
-        if resolver is None:
+        if getattr(source, "resolve_option_contract", None) is None:
             return costs
+        # THE CALL SIDE ONLY, deliberately. This feeds the capital-regime
+        # starvation alarm, and a put is often cheaper than a call: pricing the
+        # cheaper side would make that alarm quieter, not more accurate. The
+        # chest audit asks a different question ("can this cell fill AT ALL")
+        # and prices both sides for it.
+        router = OptionsRouter(price_source=source)
         for symbol in symbols:
             try:
                 spot = source.get_price(symbol)
-                contract = resolver(symbol, "CE", spot)
-                if not contract or float(contract.get("lot_size", 0)) <= 0:
-                    continue
-                premium = float(source.get_quote(contract["tradingsymbol"]).price)
-                if premium <= 0:
-                    continue
-                costs[symbol.upper()] = premium * float(contract["lot_size"])
+                _contract, _premium, per_lot = router.price_one_lot(symbol, "CE", spot)
+                costs[symbol.upper()] = per_lot
             except Exception as exc:
                 logger.debug(f"Could not price a lot of {symbol}: {exc}")
         return costs
@@ -3215,8 +3316,23 @@ class AutonomousTradingBot:
         except Exception as exc:
             logger.error(f"Strategy chest audit failed: {exc}")
             return
+        unverified = list(getattr(self, "_chest_audit_unverified", []))
         if not findings:
-            logger.info("Strategy chest audit: every competing strategy can afford to trade.")
+            if unverified:
+                # NOT "everything is fine". Before the open nothing prices, and
+                # the old wording turned that silence into a clean bill of
+                # health - which is how this audit announced that every
+                # strategy could afford to trade on the morning of the day
+                # SessionShift won five auctions and filled none.
+                logger.info(
+                    "Strategy chest audit: no strategy is broke, but %d could not "
+                    "be priced and are UNVERIFIED (%s). Affordability is re-checked "
+                    "while the chain quotes.",
+                    len(unverified), "; ".join(unverified[:6]))
+            else:
+                logger.info(
+                    "Strategy chest audit: every competing strategy was priced "
+                    "and can afford at least one lot.")
             return
         for line in findings:
             logger.critical(f"BROKE STRATEGY — {line}")

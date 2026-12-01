@@ -77,6 +77,16 @@ class OptionsRoutingError(RuntimeError):
     """No tradable option contract could be resolved — caller must not trade."""
 
 
+def chest_ceiling(chest: float) -> float:
+    """The most premium one strategy may commit, given its war chest.
+
+    A named function rather than a multiplication repeated at each call site,
+    so the chest audit and the router cannot drift apart on the one number
+    that decides whether a winner becomes a position.
+    """
+    return float(chest) * MAX_PREMIUM_CHEST_FRACTION
+
+
 class OptionsRouter:
     """Translates a directional underlying signal into a real options order."""
 
@@ -87,6 +97,46 @@ class OptionsRouter:
     def routes(symbol: str) -> bool:
         """True when this underlying executes as options."""
         return symbol.upper().strip() in _OPTION_ROUTED_UNDERLYINGS
+
+    def price_one_lot(self, symbol: str, option_type: str,
+                      current_price: float) -> tuple[str, float]:
+        """What one lot of the ATM contract costs RIGHT NOW, in rupees.
+
+        Carved out of `route_to_options` so the chest audit can ask the same
+        question the router answers, through the same code. `_chest_of` already
+        records what it costs when two places define "can afford to trade"
+        differently: an asset gets reported as covered by a strategy that
+        cannot fill.
+
+        Returns (contract, premium, premium x lot_size). Raises
+        OptionsRoutingError when no contract resolves or no premium quote is
+        available - the caller decides whether that means "do not trade" (the
+        router) or "could not verify" (the audit). It must never mean
+        "affordable".
+        """
+        symbol_upper = symbol.upper().strip()
+        resolver = getattr(self.price_source, "resolve_option_contract", None)
+        if resolver is None:
+            raise OptionsRoutingError(
+                f"Market data provider {type(self.price_source).__name__} exposes no real "
+                f"option chain; refusing to fabricate a contract for {symbol_upper}."
+            )
+        contract = resolver(symbol_upper, option_type, current_price)
+        if not contract or not contract.get("tradingsymbol") or contract.get("lot_size", 0) <= 0:
+            raise OptionsRoutingError(
+                f"No live {option_type} contract found for {symbol_upper} near {current_price}."
+            )
+        option_symbol = contract["tradingsymbol"]
+        lot_size = float(contract["lot_size"])
+        try:
+            premium = float(self.price_source.get_quote(option_symbol).price)
+        except Exception as exc:
+            raise OptionsRoutingError(
+                f"Premium quote unavailable for {option_symbol}: {exc}"
+            ) from exc
+        if premium <= 0:
+            raise OptionsRoutingError(f"Invalid premium {premium} for {option_symbol}.")
+        return contract, premium, premium * lot_size
 
     def route_to_options(
         self,
@@ -131,31 +181,13 @@ class OptionsRouter:
         else:
             raise OptionsRoutingError(f"Unknown order side {req.side} for {symbol_upper}.")
 
-        resolver = getattr(self.price_source, "resolve_option_contract", None)
-        if resolver is None:
-            raise OptionsRoutingError(
-                f"Market data provider {type(self.price_source).__name__} exposes no real "
-                f"option chain; refusing to fabricate a contract for {symbol_upper}."
-            )
-        contract = resolver(symbol_upper, option_type, current_price)
-        if not contract or not contract.get("tradingsymbol") or contract.get("lot_size", 0) <= 0:
-            raise OptionsRoutingError(
-                f"No live {option_type} contract found for {symbol_upper} near {current_price}."
-            )
-
+        # Real contract, real lot, real premium - through the SAME seam the
+        # chest audit uses, so "can this strategy afford a lot" has exactly
+        # one answer in this process.
+        contract, premium, premium_per_lot = self.price_one_lot(
+            symbol_upper, option_type, current_price)
         option_symbol = contract["tradingsymbol"]
         lot_size = float(contract["lot_size"])
-
-        # Real premium quote: provenance for the instrument we actually buy.
-        try:
-            premium_quote = self.price_source.get_quote(option_symbol)
-            premium = float(premium_quote.price)
-        except Exception as exc:
-            raise OptionsRoutingError(
-                f"Premium quote unavailable for {option_symbol}: {exc}"
-            ) from exc
-        if premium <= 0:
-            raise OptionsRoutingError(f"Invalid premium {premium} for {option_symbol}.")
 
         # Lot sizing from premium-at-risk. This is the seam that previously
         # discarded the risk-approved quantity and hardcoded one lot: the entry
@@ -165,14 +197,13 @@ class OptionsRouter:
         # order Hokage placed. Lots are now floor(budget / premium-per-lot),
         # capped at MAX_LOTS_PER_ORDER; a budget that affords no lot means NO
         # trade rather than an unapproved one.
-        premium_per_lot = premium * lot_size
         ceilings = []
         if available_cash is not None:
             ceilings.append(available_cash * MAX_PREMIUM_CASH_FRACTION)
         if risk_budget is not None:
             # The chest ceiling used to be the chest ITSELF, which permitted a
             # single position worth 100% of a strategy's capital.
-            ceilings.append(risk_budget * MAX_PREMIUM_CHEST_FRACTION)
+            ceilings.append(chest_ceiling(risk_budget))
         if portfolio_open_premium is not None:
             # THE ACCOUNT-WIDE CEILING. Every other rail here is per-strategy,
             # so four strategies each sized correctly against their own chest

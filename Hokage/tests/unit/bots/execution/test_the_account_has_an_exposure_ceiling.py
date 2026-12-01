@@ -236,7 +236,16 @@ def test_the_chest_cap_is_untouched():
     assert MAX_PREMIUM_CHEST_FRACTION == 0.33
     router_src = (ROOT / "src" / "bots" / "execution"
                   / "options_router.py").read_text(encoding="utf-8")
-    assert "risk_budget * MAX_PREMIUM_CHEST_FRACTION" in router_src
+    # 2026-12-01: this pinned the literal text
+    # "risk_budget * MAX_PREMIUM_CHEST_FRACTION", which broke when the
+    # identical arithmetic moved into chest_ceiling() so the chest audit could
+    # ask the router's own question instead of re-deriving the cap. A rail on
+    # an EXPRESSION fails on a safe refactor and says nothing about the number;
+    # so pin the number, and pin that the router applies it to the chest.
+    from bots.execution.options_router import chest_ceiling
+    assert chest_ceiling(111_571.55) == 111_571.55 * MAX_PREMIUM_CHEST_FRACTION
+    assert chest_ceiling(100_000.0) == 33_000.0
+    assert "chest_ceiling(risk_budget)" in router_src
 
 
 def test_an_account_skip_is_not_reported_as_a_chest_problem():
