@@ -3102,6 +3102,87 @@ class AutonomousTradingBot:
                 logger.debug(f"Could not price a lot of {symbol}: {exc}")
         return costs
 
+    def _chests_that_could_buy(
+        self, manager: Any, lot_costs: dict[str, float],
+    ) -> dict[str, tuple[str, float, float]]:
+        """For each priced asset, the live strategy best able to buy one lot.
+
+        THE DENOMINATOR PROBLEM. `_announce_capital_regime` judges
+        affordability against ACCOUNT EQUITY; the router refuses against the
+        PER-STRATEGY CHEST. On 2026-12-01 both printed on the same boot,
+        twenty seconds apart, and disagreed:
+
+            BROKE STRATEGY - SessionShift chest 111,572, cheapest GOLDM lot
+            42,135 = 37.8% of chest, cap 33%. It will fill nothing.
+            Capital regime - MCX Arena: 417,635 -> SCALE | can trade
+            CRUDEOIL, GOLDM, NATURALGAS, SILVERM
+
+        417,635 x 33% is 137,819, so the account genuinely could hold a gold
+        lot. No strategy in the arena has a chest within reach of one, so
+        nothing can actually buy it. Both statements are true about different
+        money, and only the cheerful one used to be printed.
+
+        Returns {ASSET: (strategy_name, chest, ceiling)} for the strategy with
+        the LARGEST ceiling among those scoped to it. An asset absent from the
+        result has no live chest that can buy it.
+
+        SCOPE FAILS OPEN, exactly as `_strategy_supports` does: a missing or
+        empty supported_assets means "no restriction recorded", so such a
+        strategy counts for every asset. Mirroring that matters - reading an
+        empty list as "scoped to nothing" would invent gaps the entry path
+        does not have.
+        """
+        from bots.execution.options_router import chest_ceiling
+
+        best: dict[str, tuple[str, float, float]] = {}
+        portfolio = getattr(manager, "portfolio", None) or {}
+        for strat in (portfolio.get("strategies") or {}).values():
+            if strat.get("status") == "ARCHIVED":
+                continue
+            chest = self._chest_of(strat)
+            if chest <= 0:
+                continue          # the chest audit owns the broke case
+            ceiling = chest_ceiling(chest)
+            name = strat.get("name", strat.get("strategy_id", "?"))
+            scope = {str(a).upper() for a in (strat.get("supported_assets") or [])}
+            for asset, cost in lot_costs.items():
+                if scope and asset not in scope:
+                    continue
+                if cost > ceiling:
+                    continue
+                if asset not in best or ceiling > best[asset][2]:
+                    best[asset] = (name, chest, ceiling)
+        return best
+
+    def _widest_live_ceiling(
+        self, manager: Any, asset: str,
+    ) -> tuple[str, float, float] | None:
+        """The biggest premium ceiling any live strategy scoped to this asset.
+
+        Used only to EXPLAIN a gap `_chests_that_could_buy` already found, so
+        it deliberately ignores whether the lot is affordable - the point is to
+        name the closest chest and say how far short it falls. None means no
+        live strategy is scoped to the asset at all, which is a different
+        finding (the coverage audit owns that one) and is reported as such.
+        """
+        from bots.execution.options_router import chest_ceiling
+
+        asset = str(asset).upper()
+        best: tuple[str, float, float] | None = None
+        portfolio = getattr(manager, "portfolio", None) or {}
+        for strat in (portfolio.get("strategies") or {}).values():
+            if strat.get("status") == "ARCHIVED":
+                continue
+            scope = {str(a).upper() for a in (strat.get("supported_assets") or [])}
+            if scope and asset not in scope:
+                continue
+            chest = self._chest_of(strat)
+            ceiling = chest_ceiling(chest)
+            name = strat.get("name", strat.get("strategy_id", "?"))
+            if best is None or ceiling > best[2]:
+                best = (name, chest, ceiling)
+        return best
+
     def _announce_capital_regime(self) -> None:
         """Say, once per boot, what this account size can actually trade.
 
@@ -3146,10 +3227,13 @@ class AutonomousTradingBot:
 
         lines: list[str] = []
         starved: list[str] = []
+        self._regime_chest_gaps: list[str] = []
 
-        for league, account_id, universe in (
-            ("Index Dojo", "paper", index_universe),
-            ("MCX Arena", "paper_mcx", list(MCX_UNIVERSE)),
+        for league, account_id, universe, manager in (
+            ("Index Dojo", "paper", index_universe,
+             getattr(self, "strategy_portfolio", None)),
+            ("MCX Arena", "paper_mcx", list(MCX_UNIVERSE),
+             getattr(self, "mcx_strategy_portfolio", None)),
         ):
             equity = self._account_equity(account_id)
             if equity is None:
@@ -3161,14 +3245,38 @@ class AutonomousTradingBot:
             affordable, priced_out = capital_regime.affordable_assets(
                 equity, scoped, MAX_PREMIUM_CHEST_FRACTION
             )
-            head = f"{league}: {equity:,.0f} -> {profile.name} regime"
+            # SAY WHICH MONEY. "can trade X" read as a claim about the system
+            # while being a claim about the account. An order is refused
+            # against the strategy's own chest, never against this number.
+            head = (f"{league}: account equity {equity:,.0f} -> "
+                    f"{profile.name} regime")
             if affordable:
-                head += f" | can trade {', '.join(affordable)}"
+                head += f" | the ACCOUNT could hold {', '.join(affordable)}"
             if priced_out:
                 head += f" | PRICED OUT of {', '.join(priced_out)}"
             if missing:
                 # UNKNOWN, stated. Never an omission the reader has to notice.
                 head += f" | COULD NOT PRICE {', '.join(missing)}"
+
+            # THE RECONCILIATION. An asset the account could hold but no live
+            # chest can buy is not tradable, and printing it as tradable was
+            # the defect this exists to remove.
+            buyers = self._chests_that_could_buy(manager, scoped)
+            no_chest = sorted(a for a in affordable if a not in buyers)
+            if no_chest:
+                detail = []
+                for asset in no_chest:
+                    widest = self._widest_live_ceiling(manager, asset)
+                    if widest is None:
+                        detail.append(f"{asset} (no live strategy scoped to it)")
+                    else:
+                        nm, chest, ceiling = widest
+                        detail.append(
+                            f"{asset} needs {scoped[asset]:,.0f} and the widest "
+                            f"chest scoped to it is {nm} at {chest:,.0f} "
+                            f"(cap {ceiling:,.0f})")
+                head += " | but NO STRATEGY CHEST can buy " + "; ".join(detail)
+                self._regime_chest_gaps.append(f"{league}: " + "; ".join(detail))
             lines.append(head)
             # Starvation is only a claim worth making about a complete scope.
             if not affordable and scoped and not missing:
