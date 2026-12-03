@@ -153,6 +153,22 @@ TIMEOUT = 12
 class State:
     strikes: int = 0
     alerted: bool = False
+    #: TWO WINDOWS, TWO LATCHES. `in_pre_open` says in its own docstring that
+    #: the two windows "alarm about different things" — and then both of them
+    #: latched the SAME `alerted` flag, so speaking once before the open
+    #: silenced the market-hours alarm for the rest of the day.
+    #:
+    #: MEASURED 2026-12-03 on the 12-02 session, which the commander did not
+    #: log in for. The probe said "log in before the open" at 07:30, latched,
+    #: and never spoke again. Hokage then scanned a market he could not see
+    #: from 09:15 to 15:30 — 48 blind scans — and "HOKAGE IS NOT TRADING"
+    #: never fired, because the 07:30 nudge had already used up the flag.
+    #:
+    #: A 07:30 reminder and "you have been blind since the bell" are different
+    #: requests of the commander, exactly as that docstring says. This costs
+    #: one extra message on a day he has actually missed the login, and none
+    #: on a normal day, because logging in clears both.
+    pre_open_alerted: bool = False
     last_reason: str = ""
     history: list = field(default_factory=list)
 
@@ -164,6 +180,7 @@ class State:
             return cls()
         return cls(strikes=int(raw.get("strikes", 0)),
                    alerted=bool(raw.get("alerted", False)),
+                   pre_open_alerted=bool(raw.get("pre_open_alerted", False)),
                    last_reason=str(raw.get("last_reason", "")),
                    history=list(raw.get("history", []))[-50:])
 
@@ -171,8 +188,16 @@ class State:
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(json.dumps({
             "strikes": self.strikes, "alerted": self.alerted,
+            "pre_open_alerted": self.pre_open_alerted,
             "last_reason": self.last_reason, "history": self.history[-50:],
         }, indent=2), encoding="utf-8")
+
+    def clear_alarms(self) -> bool:
+        """Re-arm both latches. True if either had spoken."""
+        spoke = self.alerted or self.pre_open_alerted
+        self.alerted = False
+        self.pre_open_alerted = False
+        return spoke
 
 
 def shut_all_day(now: datetime) -> bool:
@@ -307,14 +332,16 @@ def assess(now: datetime, reachable: bool, session: str, state: State,
     # instead of alarming on a bot that is still booting.
     if stopped_on_purpose is not None and not reachable:
         state.strikes = 0
-        state.alerted = False
+        state.clear_alarms()
         state.last_reason = f"stopped on purpose: {stopped_on_purpose}"
         return "", state
 
     if healthy:
-        recovered = state.alerted
+        # Recovery clears BOTH latches and is announced if either had spoken:
+        # the login he was asked for at 07:30 is the same good news as a
+        # process coming back.
         state.strikes = 0
-        state.alerted = False
+        recovered = state.clear_alarms()
         state.last_reason = ""
         if recovered:
             state.history.append({"at": now.isoformat(), "event": "recovered"})
@@ -335,10 +362,12 @@ def assess(now: datetime, reachable: bool, session: str, state: State,
 
         state.strikes += 1
         state.last_reason = f"pre-open: broker session is {session}"
-        if state.strikes < STRIKES or state.alerted:
+        if state.strikes < STRIKES or state.pre_open_alerted:
             return "", state
 
-        state.alerted = True
+        # ITS OWN LATCH. Setting `alerted` here muted the market-hours alarm
+        # for the whole session; see State.pre_open_alerted.
+        state.pre_open_alerted = True
         state.history.append({"at": now.isoformat(), "event": "pre_open_session",
                               "reason": state.last_reason})
         return pre_open_message(now, session), state
