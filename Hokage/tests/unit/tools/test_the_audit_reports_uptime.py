@@ -118,11 +118,18 @@ def test_the_real_tool_still_answers(tmp_path, monkeypatch):
     candles.close()
 
     ledger = sqlite3.connect(root / "hokage.db")
-    ledger.execute("CREATE TABLE no_trade_decisions (timestamp TEXT)")
+    # `reasons` IS PART OF THIS TABLE IN PRODUCTION, and from 2026-12-03 the
+    # tool reads it: a row written while the broker session was dead is an
+    # outage record, not a decision, and must not buy a covered session. A
+    # one-column model of a seven-column table stopped being a model of it.
+    ledger.execute(
+        "CREATE TABLE no_trade_decisions (timestamp TEXT, reasons TEXT)")
     # Two sessions fully attended, the third missed entirely.
+    SIGHTED = ('["EntrySignal: MacroBreakout: MacroBreakout: price 26104.00 '
+               'still inside 25966.00-26192.80 range."]')
     ledger.executemany(
-        "INSERT INTO no_trade_decisions VALUES (?)",
-        [(f"{d}T10:0{i % 10}:00Z",)
+        "INSERT INTO no_trade_decisions VALUES (?, ?)",
+        [(f"{d}T10:0{i % 10}:00Z", SIGHTED)
          for d in days[:2]
          for i in range(session_coverage.MIN_DECISIONS_FOR_A_FULL_SESSION)])
     ledger.commit()
@@ -133,7 +140,9 @@ def test_the_real_tool_still_answers(tmp_path, monkeypatch):
     assert result["sessions"] == 3
     assert result["covered"] == 2
     assert result["missed"] == 1
-    assert set(result) >= {"covered", "partial", "missed", "longest_blackout"}
+    assert result["blind"] == 0
+    assert set(result) >= {"covered", "partial", "missed", "blind",
+                           "longest_blackout"}
     # Deliberately NOT asserting on coverage_line here: it derives its window
     # from date.today(), so a fixture pinned to November would quietly stop
     # testing anything in December. The rendering is covered above, against a
