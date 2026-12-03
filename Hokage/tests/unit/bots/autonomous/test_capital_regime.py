@@ -188,7 +188,30 @@ def test_a_partial_reading_does_not_latch(monkeypatch):
 
 def test_an_asset_that_did_not_quote_is_named_rather_than_dropped(
         monkeypatch, caplog):
-    """MISSING IS NOT ZERO, and it is not affordability either."""
+    """MISSING IS NOT ZERO, and it is not affordability either.
+
+    WRITTEN FOR NATURALGAS on 2026-10-22, when gas was unparked and vanished
+    from this line for a whole day. Gas was PARKED on 2026-11-14, and on
+    2026-12-03 the line learned to keep parked assets out of its capacity
+    verdict — so the asset this rail needs is an UNPARKED one. SENSEX stands
+    in; the parked case is the test below.
+    """
+    quotes = dict(FULL_UNIVERSE)
+    quotes.pop("SENSEX")
+    bot = _bot(_Source(quotes, lot=75.0))
+    monkeypatch.setattr(Bot, "_account_equity", lambda self, acct: 411_282.0)
+    with caplog.at_level("INFO"):
+        bot._announce_capital_regime()
+    said = " ".join(r.message for r in caplog.records)
+    assert "COULD NOT PRICE" in said and "SENSEX" in said
+    assert "INCOMPLETE" in said
+
+
+def test_a_parked_asset_that_did_not_quote_is_still_named(monkeypatch, caplog):
+    """A parked asset's missing quote is not a CAPACITY unknown, so it is no
+    longer reported as COULD NOT PRICE — but it must not vanish either, which
+    was the whole 2026-10-22 lesson. It is named on the INCOMPLETE line and
+    the reading still refuses to latch until it quotes."""
     quotes = dict(FULL_UNIVERSE)
     quotes.pop("NATURALGAS")
     bot = _bot(_Source(quotes, lot=75.0))
@@ -196,8 +219,11 @@ def test_an_asset_that_did_not_quote_is_named_rather_than_dropped(
     with caplog.at_level("INFO"):
         bot._announce_capital_regime()
     said = " ".join(r.message for r in caplog.records)
-    assert "COULD NOT PRICE" in said and "NATURALGAS" in said
+    assert "NATURALGAS" in said
     assert "INCOMPLETE" in said
+    assert getattr(bot, "_capital_regime_announced", False) is False
+    head = [r.message for r in caplog.records if "Index Dojo" in r.message]
+    assert head and "COULD NOT PRICE" not in head[0]
 
 
 def test_it_latches_once_the_reading_completes(monkeypatch):

@@ -3240,8 +3240,39 @@ class AutonomousTradingBot:
                 continue
             profile = capital_regime.profile_for(equity)
             in_scope = {u.upper() for u in universe}
-            scoped = {s: c for s, c in costs.items() if s in in_scope}
-            missing = sorted(in_scope - set(scoped))
+            # A PARKED ASSET IS NOT A CAPACITY QUESTION. PARKED_ASSETS says it
+            # in its own docstring: "the coverage audit reports the two
+            # differently so a standing choice cannot desensitise the
+            # commander to a real orphan." This line did not report them
+            # differently at all.
+            #
+            # On the 2026-12-01 boot, one line after the coverage audit had
+            # correctly named all four parked assets, this said:
+            #
+            #   MCX Arena: ... | the ACCOUNT could hold CRUDEOIL, GOLDM,
+            #   NATURALGAS, SILVERM | but NO STRATEGY CHEST can buy CRUDEOIL
+            #   (no live strategy scoped to it); SILVERM (no live strategy
+            #   scoped to it)
+            #
+            # Three standing decisions dressed as capacity, and then two of
+            # them raised as chest GAPS — which is the parking working, not a
+            # finding. Index Dojo did the same with BANKNIFTY. Three false
+            # gaps per boot, every boot, in the field built to remove exactly
+            # this kind of false reassurance.
+            #
+            # IT COST A WRONG ANSWER THE SAME DAY. The captain told the
+            # commander the evening MCX modules could still fire on "gold,
+            # silver and crude". Silver and crude are parked, and every MCX
+            # module except SessionShift is scoped to parked gas or archived,
+            # so GOLDM has exactly ONE live module. This line is where that
+            # read came from.
+            #
+            # PARKED ASSETS STAY NAMED, because going silent on them is the
+            # other half of the same failure.
+            parked = sorted(a for a in in_scope if self.is_parked(a))
+            live_scope = in_scope - set(parked)
+            scoped = {s: c for s, c in costs.items() if s in live_scope}
+            missing = sorted(live_scope - set(scoped))
             affordable, priced_out = capital_regime.affordable_assets(
                 equity, scoped, MAX_PREMIUM_CHEST_FRACTION
             )
@@ -3257,6 +3288,10 @@ class AutonomousTradingBot:
             if missing:
                 # UNKNOWN, stated. Never an omission the reader has to notice.
                 head += f" | COULD NOT PRICE {', '.join(missing)}"
+            if parked:
+                # A DECISION, not capacity and not a gap. Named so the line
+                # accounts for every asset in the league's scope.
+                head += f" | PARKED, not scanned: {', '.join(parked)}"
 
             # THE RECONCILIATION. An asset the account could hold but no live
             # chest can buy is not tradable, and printing it as tradable was
@@ -3279,8 +3314,13 @@ class AutonomousTradingBot:
                 self._regime_chest_gaps.append(f"{league}: " + "; ".join(detail))
             lines.append(head)
             # Starvation is only a claim worth making about a complete scope.
+            # CARRY THE LEAGUE'S OWN PRICES. The alarm below used to pick the
+            # cheapest lot in `costs`, which spans BOTH leagues, so the MCX
+            # Arena could be told its cheapest option was NIFTY — an asset it
+            # cannot trade at all. `scoped` is this league's unparked assets
+            # and their prices, which is the only set the sentence is about.
             if not affordable and scoped and not missing:
-                starved.append(league)
+                starved.append((league, dict(scoped)))
 
         if not lines:
             return
@@ -3303,17 +3343,26 @@ class AutonomousTradingBot:
             )
 
         if starved:
-            cheapest = min(costs.items(), key=lambda kv: kv[1])
-            needed = capital_regime.minimum_account_for(
-                cheapest[1], MAX_PREMIUM_CHEST_FRACTION
-            )
-            alarm = (
-                f"{' and '.join(starved)} cannot afford ONE lot of anything in "
-                f"scope. Cheapest is {cheapest[0]} at {cheapest[1]:,.0f}, which "
-                f"needs {needed:,.0f} to sit inside the "
-                f"{MAX_PREMIUM_CHEST_FRACTION:.0%} cap. Every entry will be "
-                f"refused at the router."
-            )
+            # NAME A CHEAPEST HOKAGE WOULD ACTUALLY BUY, IN THIS LEAGUE. Two
+            # bugs lived in one line here: `costs` includes parked assets, so
+            # this could answer "the cheapest is NATURALGAS" about a standing
+            # decision not to trade; and it spans both leagues, so the MCX
+            # Arena could be pointed at NIFTY. Each starved league now answers
+            # from its own unparked, priced scope.
+            parts = []
+            for league, league_costs in starved:
+                cheap, price = min(league_costs.items(), key=lambda kv: kv[1])
+                needed = capital_regime.minimum_account_for(
+                    price, MAX_PREMIUM_CHEST_FRACTION
+                )
+                parts.append(
+                    f"{league} cannot afford ONE lot of anything in scope: "
+                    f"cheapest is {cheap} at {price:,.0f}, which needs "
+                    f"{needed:,.0f} to sit inside the "
+                    f"{MAX_PREMIUM_CHEST_FRACTION:.0%} cap"
+                )
+            alarm = ("; ".join(parts)
+                     + ". Every entry will be refused at the router.")
             logger.critical(f"CAPITAL STARVED — {alarm}")
             if self.telegram_bot:
                 try:
