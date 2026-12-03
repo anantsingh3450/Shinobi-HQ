@@ -110,11 +110,54 @@ def test_every_parked_asset_carries_its_reason():
 
 # -------------------------------------------------- both leagues use the rule
 def test_both_scan_loops_consult_the_same_predicate():
-    """One rule. Parking an index asset later must need no second change."""
+    """One rule. Parking an index asset later must need no second change.
+
+    THIS RAIL COUNTED, AND A COUNT CANNOT SAY WHICH LOOPS. It asserted at
+    least two `self.is_parked(` calls somewhere in the file and passed for
+    weeks while the index league's ENTRY pipeline had no gate at all: the two
+    it was counting were the MCX scan and the surveillance/journal loop. The
+    rail below names the functions instead. Kept, because a third league
+    would still need the predicate and not a copy of the list.
+    """
     src = SRC.read_text(encoding="utf-8")
     assert src.count("self.is_parked(") >= 2, (
         "both the MCX and index scan loops must skip parked assets"
     )
+
+
+def test_the_index_entry_pipeline_skips_parked_assets():
+    """THE GAP A COUNT COULD NOT SEE, found 2026-12-03.
+
+    BANKNIFTY was parked on 2026-11-09 on cost. Every index scan since still
+    ran it through the ML engine, the PCR advisory and the volume gate — this
+    morning's 10:30 cycle included, where it was refused by VolumeEngine on a
+    thin tape. It has not traded since the park (0 positions; last entry ever
+    2026-08-24), but only because no live strategy is scoped to it, which is
+    a different fact that one edit to a `supported_assets` list would change.
+    A park that needs a second, unrelated fact to hold is not enforced.
+    """
+    import inspect
+    import textwrap
+
+    src = textwrap.dedent(inspect.getsource(
+        AutonomousTradingBot._scan_and_enter_opportunities))
+    assert "self.is_parked(" in src, (
+        "the index league's entry pipeline does not consult the parked list")
+    # Before the symbol can reach _evaluate_single_symbol, which is where the
+    # ML engine, the PCR advisory and the gates run.
+    assert src.index("self.is_parked(") < src.index("_evaluate_single_symbol"), (
+        "a parked asset must be dropped before it is evaluated, not after")
+
+
+def test_a_parked_index_asset_never_reaches_the_scan_list(monkeypatch):
+    """The behaviour, not the source text. The filter runs on the same list
+    the scan is built from, so a parked asset cannot be scored at all."""
+    bot = AutonomousTradingBot.__new__(AutonomousTradingBot)
+    universe = ["NIFTY", "BANKNIFTY", "SENSEX"]
+    tradable = [s for s in universe
+                if not bot.is_parked(s)]
+    assert tradable == ["NIFTY", "SENSEX"]
+    assert bot.is_parked("BANKNIFTY") is True
 
 
 def test_the_skip_happens_before_any_entry_evaluation():

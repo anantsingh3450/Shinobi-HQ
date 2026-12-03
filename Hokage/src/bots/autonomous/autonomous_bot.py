@@ -7949,6 +7949,37 @@ class AutonomousTradingBot:
         # Keep only currently tradable assets
         tradable_symbols = []
         for s in scanned_symbols:
+            # A STANDING DECISION, ENFORCED IN BOTH LEAGUES. `is_parked`
+            # promises in its own docstring that "parked assets are skipped by
+            # the scan loop entirely", and that was true of the MCX loop and
+            # of the surveillance loop — but NOT of this one, the index
+            # league's entry pipeline.
+            #
+            # FOUND 2026-12-03. BANKNIFTY was parked on 2026-11-09 on cost
+            # (round trip 0.69-0.75% against a measured edge of 0.65%), and
+            # every scan since has still run it through the ML engine, the PCR
+            # advisory and the volume gate. On this morning's 10:30 cycle:
+            #
+            #   Probabilistic Edge Identified: BANKNIFTY has 88.6% probability
+            #     of downward movement ... placing short order based on
+            #     probability edge.
+            #   Opportunity for BANKNIFTY rejected by VolumeEngine:
+            #     THIN_TAPE: Volume ratio 0.469x < required 0.500x
+            #
+            # It has not traded since the park — 0 positions, last entry ever
+            # 2026-08-24 — but NOT because it is parked. It is unreachable
+            # only because no live strategy is scoped to it, which is a
+            # different fact that could change with one edit to a
+            # supported_assets list. A park that depends on a second,
+            # unrelated fact to hold is not enforced, and the volume gate
+            # refusing it on a thin tape is luck, not policy.
+            #
+            # Also removes its journal rows, which were being counted as
+            # session coverage: 170 of the 655 blind rows in the archive are
+            # "Scan pipeline error for BANKNIFTY".
+            if self.is_parked(s):
+                logger.debug(f"Index Dojo: {s} is parked; not scanned.")
+                continue
             if self.orchestrator.session_manager.is_tradable(s):
                 tradable_symbols.append(s)
             else:
