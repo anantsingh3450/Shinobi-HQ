@@ -52,11 +52,30 @@ def test_the_strict_preference_is_still_the_default():
 
 
 def test_the_audit_call_runs_under_continue_not_stop():
-    """Scoped, so one recovered warning cannot terminate the run."""
+    """Scoped, so one recovered warning cannot terminate the run.
+
+    ANCHORED ON THE INVOCATION, NOT ITS ARGUMENTS. This looked for the literal
+    `weekly_audit.py') --telegram` and broke on 2026-12-04 when the arguments
+    moved into a `@auditArgs` splat so the same script could also run as a
+    daily catch-up (`-IfStale`). The thing under test is the ORDER — relaxed
+    before invoked — and it should not fail again the next time an argument is
+    added.
+    """
     call = SOURCE[SOURCE.index("START: running weekly_audit.py"):]
     relaxed = call.index("$ErrorActionPreference = 'Continue'")
-    invoked = call.index("weekly_audit.py') --telegram")
+    invoked = call.index("weekly_audit.py')")
     assert relaxed < invoked
+
+
+def test_the_catch_up_shares_this_scripts_safeguards():
+    """-IfStale exists so ONE script serves both the weekly run and the daily
+    catch-up. If it ever became a second script, it would be the copy without
+    the broker pre-check, the stderr scoping and the dated log - and the half
+    that drifts is whichever one nobody ran that week."""
+    assert "param([switch]$IfStale)" in SOURCE
+    assert "$auditArgs += '--if-stale'" in SOURCE
+    # The weekly trigger passes no switch, so --telegram must be unconditional.
+    assert "$auditArgs = @('--telegram')" in SOURCE
 
 
 def test_the_preference_is_restored_afterwards():

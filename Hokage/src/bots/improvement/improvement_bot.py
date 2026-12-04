@@ -354,29 +354,6 @@ class ImprovementBot:
             logger.warning(f"Proposal {proposal_id} is already in {target_prop['status']} status.")
             return False
 
-        # A PROPOSAL MEASURED ON A RETIRED BASIS IS NOT EVIDENCE.
-        #
-        # Until 2026-10-16 this gate rejected every lab-written proposal
-        # outright, because they carry status "PENDING" rather than
-        # "PENDING_APPROVAL" - so nothing measured could ever be applied.
-        # Accepting them makes a second question real: three of them were
-        # measured before the audit moved to full geometry with a per-cell
-        # stop and raised its bar from 2.0 to 3.16, and one says in its own
-        # rationale that it used the 1.25 ATR stop while GOLDM has run 3.0
-        # since 2026-08-13.
-        #
-        # Refusing is the cheap error. Re-running the lab produces a fresh
-        # proposal on the current basis in minutes; applying a knob change
-        # justified by a retired measurement is how a number from the wrong
-        # instrument becomes production.
-        if _proposals.is_stale(target_prop.get("measured_geometry")):
-            logger.warning(
-                f"Proposal {proposal_id} refused: "
-                f"{_proposals.describe(target_prop.get('measured_geometry'))}. "
-                f"Re-run the lab that produced it and apply the fresh proposal."
-            )
-            return False
-
         strat_id = target_prop["strategy_id"]
         # BOTH BOOKS. Until 2026-11-10 this read the index book alone, so every
         # MCX proposal - which is where the four commodity modules and every
@@ -433,6 +410,53 @@ class ImprovementBot:
                 f"fresh measurement of the same question.")
             return True
 
+        # THE STALENESS GATE MOVED BELOW THIS BLOCK ON 2026-12-04.
+        #
+        # It used to stand here, in front of everything, and that made the
+        # "ALREADY DONE IS NOT FAILED" close unreachable for exactly the rows
+        # it was written for. Its own comment names them: "On 2026-11-10 two of
+        # three PENDING retirements named modules that fund_cells.py had
+        # already archived on 11-09: EventRider and MeanReversion." On
+        # 2026-12-04, twenty-four days later, BOTH WERE STILL PENDING - refused
+        # at the staleness gate before the branch that would have closed them
+        # could run. Neither carries the current basis, and neither ever will.
+        #
+        # WHY REORDERING IS SAFE RATHER THAN A LOOSENING. The branch below
+        # fires only when EVERY non-asset field in `new_values` ALREADY equals
+        # the book's value, so there is nothing it can change: applying it is a
+        # no-op by construction. The measurement basis is evidence for making a
+        # CHANGE, and this makes none - it records that reality already matches.
+        # Refusing it is not the cheap error the gate's comment describes; it
+        # leaves the table lying about the state of the book and, by that same
+        # comment's reasoning, muting the re-measurement of the question.
+        #
+        # Every gate still stands in front of every real change. The staleness
+        # check now runs immediately after this block and before anything is
+        # written to a portfolio.
+
+        # A PROPOSAL MEASURED ON A RETIRED BASIS IS NOT EVIDENCE.
+        #
+        # Until 2026-10-16 this gate rejected every lab-written proposal
+        # outright, because they carry status "PENDING" rather than
+        # "PENDING_APPROVAL" - so nothing measured could ever be applied.
+        # Accepting them makes a second question real: three of them were
+        # measured before the audit moved to full geometry with a per-cell
+        # stop and raised its bar from 2.0 to 3.16, and one says in its own
+        # rationale that it used the 1.25 ATR stop while GOLDM has run 3.0
+        # since 2026-08-13.
+        #
+        # Refusing is the cheap error. Re-running the lab produces a fresh
+        # proposal on the current basis in minutes; applying a knob change
+        # justified by a retired measurement is how a number from the wrong
+        # instrument becomes production.
+        if _proposals.is_stale(target_prop.get("measured_geometry")):
+            logger.warning(
+                f"Proposal {proposal_id} refused: "
+                f"{_proposals.describe(target_prop.get('measured_geometry'))}. "
+                f"Re-run the lab that produced it and apply the fresh proposal."
+            )
+            return False
+
         # Update fields in strategy portfolio
         if "status" in new_vals:
             strat["status"] = new_vals["status"]
@@ -473,6 +497,86 @@ class ImprovementBot:
         self._log_applied_improvement_immutable(target_prop)
 
         logger.info(f"Successfully applied improvement proposal {proposal_id} approved by {commander_name}.")
+        return True
+
+    def resolve_proposal(self, proposal_id: str, commander_name: str,
+                         status: str, reason: str, *,
+                         applied_at: str | None = None,
+                         verified_by: str = "commander") -> bool:
+        """Record the commander's verdict on a proposal. TOUCHES NO PORTFOLIO.
+
+        WHY THIS EXISTS. Until 2026-12-04 the only verb in this class was
+        `apply_improvement_proposal`. There was NO WAY TO SAY NO. A proposal the
+        commander rejected, or one whose question reality had already settled by
+        a route the book cannot show, had nowhere to go — so it stayed PENDING
+        for ever and the table slowly stopped describing anything. Five rows
+        were standing that day, the oldest a hundred days old, and not one of
+        them was a decision waiting: two had had their evidence reverse sign,
+        and three described changes that were already in force.
+
+        WHAT THIS DELIBERATELY CANNOT DO. It never calls `manager.save()` and
+        never writes a strategy field. It is bookkeeping, so it carries none of
+        the gates that guard a real change — because it makes none. A row
+        closed here changes what the LEDGER says, never what Hokage does. The
+        staleness gate in `apply_improvement_proposal` therefore stays exactly
+        where it is for every actual application.
+
+        `status` must be one of `proposals.REJECTED` or `proposals.APPLIED`, and
+        no other word. `proposals.py` exists because two spellings of PENDING
+        made measured proposals invisible for weeks; inventing SUPERSEDED here
+        would hide a row from every `status IN (...)` check in the codebase
+        instead of closing it.
+
+        `verified_by` is the part that keeps APPLIED honest. The book can prove
+        a status change; it cannot prove a code constant, so a row closed
+        because a knob was edited by hand is marked `"commit"` with the reason
+        naming the commit, never `"book"`. And `applied_at` stays None unless a
+        real date is known — a close is not a licence to invent one.
+        """
+        if not commander_name or not commander_name.strip():
+            raise ValueError(
+                "Resolving a proposal requires an explicit Commander name.")
+        if status not in (_proposals.REJECTED, _proposals.APPLIED):
+            raise ValueError(
+                f"status must be {_proposals.REJECTED!r} or "
+                f"{_proposals.APPLIED!r}, not {status!r}. Do not invent a new "
+                f"status word — see proposals.py.")
+        if not reason or not reason.strip():
+            raise ValueError(
+                "A close without a reason is a row nobody can audit later.")
+
+        proposals = self.load_proposals()
+        target_prop = None
+        for prop in proposals:
+            if prop["proposal_id"] == proposal_id:
+                target_prop = prop
+                break
+        if not target_prop:
+            logger.error(f"Proposal {proposal_id} not found.")
+            return False
+        if not _proposals.is_pending(target_prop["status"]):
+            logger.warning(
+                f"Proposal {proposal_id} is already "
+                f"{target_prop['status']}; not reopening it.")
+            return False
+
+        target_prop["status"] = status
+        target_prop["approving_commander"] = commander_name
+        target_prop["applied_at"] = applied_at
+        target_prop["actual_post_change_performance"] = {
+            "closed_on": datetime.now(timezone.utc).isoformat(),
+            "closed_as": status,
+            "closed_because": reason,
+            "verified_by": verified_by,
+            # Stamped, not re-derived: the basis this row CARRIED is part of
+            # why it was closed, and the current basis moves underneath.
+            "basis_on_the_row": target_prop.get("measured_geometry"),
+            "changed_the_book": False,
+        }
+        self._save_proposals_atomic(proposals)
+        logger.info(
+            f"Proposal {proposal_id} closed as {status} by {commander_name} "
+            f"(verified_by={verified_by}): {reason}. No portfolio was touched.")
         return True
 
     def load_proposals(self) -> list[dict[str, Any]]:
