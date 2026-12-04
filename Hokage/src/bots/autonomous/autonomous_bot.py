@@ -3984,6 +3984,24 @@ class AutonomousTradingBot:
                     if option_archive.is_before_open(when, symbol):
                         asleep += 1
                         continue
+                    # ...AND NOT AFTER IT HAS ENDED, WHICH IS THE SAME HARM.
+                    # The guard above was written against "the broker answers
+                    # with YESTERDAY's closing prints" and the other edge of
+                    # the day does exactly that with TODAY's: at 19:47 IST the
+                    # chain for NIFTY is the 15:30 close, and it was being
+                    # archived as a 19:47 intraday mark. Measured 2026-12-04 -
+                    # all 42 NIFTY contracts held an IDENTICAL price across 17
+                    # captures from 15:44 to 19:47, and 14,196 of 62,156 rows
+                    # in `option_marks` (22.8%) are stamped after their own
+                    # market's close. A frozen price is not an observation,
+                    # and seventeen copies of one read as seventeen.
+                    #
+                    # `is_after_close` already existed, already per-symbol
+                    # (NIFTY 15:30, MCX 23:30 - they cannot share one guard),
+                    # and already tested. Only this caller never asked it.
+                    if option_archive.is_after_close(when, symbol):
+                        asleep += 1
+                        continue
                 except Exception:
                     pass
                 try:
@@ -4004,12 +4022,18 @@ class AutonomousTradingBot:
 
             if not rows:
                 if asleep >= len(archive_options.UNDERLYINGS):
-                    # Every market is shut or has not opened. Nothing to
-                    # record, nothing wrong, and no alarm - at 08:00 this is
-                    # simply the truth.
+                    # Every market is shut, has not opened, or has already
+                    # closed. Nothing to record, nothing wrong, no alarm - at
+                    # 08:00 and at 23:45 this is simply the truth.
+                    #
+                    # THE WORDING CARRIES BOTH EDGES ON PURPOSE. It said "no
+                    # segment has opened yet", which after the MCX close at
+                    # 23:30 is a false explanation of correct behaviour - and
+                    # a log line that explains itself wrongly is how the next
+                    # reader is sent looking in the wrong place.
                     logger.info(
-                        "Option chain: nothing captured at %s IST - no "
-                        "segment has opened yet. Not a fault.",
+                        "Option chain: nothing captured at %s IST - every "
+                        "segment is outside its session. Not a fault.",
                         when.strftime("%H:%M"))
                 else:
                     self._say_chain_capture_blocked(
