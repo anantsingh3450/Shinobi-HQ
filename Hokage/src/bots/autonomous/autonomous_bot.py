@@ -6841,7 +6841,12 @@ class AutonomousTradingBot:
         # nothing looked exactly like a write that worked, for 417 positions.
         # That is why the reason was computed, logged one line above, and
         # never once reached the ledger.
-        self._record_exit_reason(symbol, reason_str)
+        # APPEND. The mechanism was written one call earlier by the exit path
+        # and is the more useful of the two; see _record_exit_reason. The
+        # ledger gets the compact form because the row is already keyed by
+        # this symbol - the log line above keeps the full sentence.
+        self._record_exit_reason(
+            symbol, "Kakashi: " + "; ".join(reasons), append=True)
 
     def _paper_account_ids(self) -> list[str]:
         """Every paper account id, resolved in ONE place.
@@ -6937,8 +6942,31 @@ class AutonomousTradingBot:
                          "unlimited.", exc)
             return float("inf")
 
-    def _record_exit_reason(self, symbol: str, reason: str | None) -> bool:
+    def _record_exit_reason(self, symbol: str, reason: str | None,
+                            *, append: bool = False) -> bool:
         """Write why a position closed onto the position itself. True if it landed.
+
+        `append=True` KEEPS WHAT IS ALREADY THERE. Two writers aim at this one
+        field on a losing exit: this one with the mechanism, then
+        `_log_post_mortem_failure` with Kakashi's narrative. The second used to
+        replace the first, so on 2026-12-04 GOLDM26DEC126000PE stored
+
+            Kakashi Risk Analysis: ... Trend reversal invalidation under
+            structural consolidation
+
+        128 ms after it had stored the true and precise
+
+            Underlying Thesis Stop: GOLDM moved 427.00 against position
+            (>= 3.0 x ATR 132.43)
+
+        and that narrative was the FALLBACK clause - the one Kakashi emits when
+        no cause matched at all. 7 of 7 losses since the recorder was fixed read
+        that way; 3 of 3 wins kept their mechanism, because no second writer
+        runs on a win. The measurement is unaffected (`exit_lab` classifies from
+        `decision_outcomes.exit_reason`, which no post-mortem touches, and is
+        clean across all 137 rows), but the dashboard and the end-of-day report
+        fall back to THIS field - so the commander was the only reader being
+        served a default verdict in place of a measured one.
 
         GOES THROUGH THE LEDGER, NOT THROUGH SQL. `save_account` deletes every
         row for an account and re-inserts them from the Account object, so the
@@ -6979,7 +7007,14 @@ class AutonomousTradingBot:
                     continue
                 # The one just closed is the most recently opened of them.
                 newest = max(matches, key=lambda p: p.opened_at)
-                newest.failure_reason = reason
+                existing = str(getattr(newest, "failure_reason", "") or "")
+                if append and existing and reason not in existing:
+                    newest.failure_reason = f"{existing} | {reason}"
+                elif append and existing:
+                    # Already said. A retry must not stack duplicates.
+                    return True
+                else:
+                    newest.failure_reason = reason
                 self.orchestrator.portfolio_store.save_account(account)
                 logger.info("Exit reason recorded for %s: %s", symbol, reason)
                 return True
