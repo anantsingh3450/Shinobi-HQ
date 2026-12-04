@@ -414,6 +414,36 @@ def plan(snapshots: list[dict]) -> list[Decision]:
     current = snapshots[0]
     previous = snapshots[1] if len(snapshots) > 1 else None
     bar = float(current.get("ship_bar", 2.0))
+
+    def cell_bar(stat: dict) -> float:
+        """The bar THIS cell is judged at, not the family's.
+
+        WHY THIS EXISTS. `weekly_audit` has computed a per-cell bar since the
+        funded family was declared - a funded cell is judged at `funded_bar`
+        (2.39), an exploratory one at `ship_bar` (3.22) - and its own comment
+        says a funded cell judged at 3.22 "would be flagged for demotion on
+        the very bar it was exempted from". This module, which writes the
+        queue the commander actually reads, took one bar for every cell and
+        did exactly that.
+
+        2026-12-04 it queued BOTH index funded cells for archiving:
+
+            MacroBreakout/NIFTY   2.35 -> 2.59   bar 2.39
+            MacroBreakout/SENSEX  2.31 -> 2.41   bar 2.39
+
+        Each cleared its own bar on the newer reading, so neither is two
+        consecutive readings below anything. Two of the three cells Hokage
+        funds sat in a queue headed NEEDS YOUR DECISION, justified by a bar
+        they are exempt from - and an approval inherits its numbers, so a
+        plain "yes" would have archived MacroBreakout on both index assets.
+
+        READ FROM THE SNAPSHOT ROW, not from `funded_cells`, so a retirement
+        stays reproducible from the snapshot alone - the same reason
+        `leagues` and `parked_assets` are stamped into it. Falls back to the
+        family bar for a snapshot written before rows carried their own.
+        """
+        value = stat.get("bar")
+        return float(value) if isinstance(value, (int, float)) else bar
     lineup = current.get("lineup") or {}
     decisions: list[Decision] = []
 
@@ -446,10 +476,11 @@ def plan(snapshots: list[dict]) -> list[Decision]:
         )
 
     for (module, asset), stat in sorted(live_now.items(), key=_worst_first):
-        if stat["t"] >= bar:
+        this_bar = cell_bar(stat)
+        if stat["t"] >= this_bar:
             continue
         before = live_before.get((module, asset))
-        if before is None or before["t"] >= bar:
+        if before is None or before["t"] >= this_bar:
             continue  # not two consecutive weeks
         info = lineup.get(module) or {}
         name = info.get("name", module)
@@ -460,7 +491,13 @@ def plan(snapshots: list[dict]) -> list[Decision]:
             "t_now": round(stat["t"], 2),
             "t_previous": round(before["t"], 2),
             "n_now": stat["n"],
-            "ship_bar": bar,
+            # THE BAR THIS CELL WAS ACTUALLY JUDGED AT, plus the
+            # family's, because a decision has to be re-readable
+            # against what justified it and those two are not always
+            # the same number.
+            "ship_bar": this_bar,
+            "family_bar": bar,
+            "funded": bool(stat.get("funded")),
             "retire_bar": RETIRE_T,
             "measured_on": current.get("date"),
             "compared_to": previous.get("date") if previous else None,
@@ -477,7 +514,8 @@ def plan(snapshots: list[dict]) -> list[Decision]:
             "asset_is_parked": is_parked,
         }
         gap_text = f", {gap_days} days apart" if gap_days is not None else ""
-        reason = (f"measured below the t>={bar:g} bar in both of the last two "
+        reason = (f"measured below the t>={this_bar:g} bar in both of the "
+                  f"last two "
                   f"audits{gap_text} "
                   f"({before['t']:+.2f} then {stat['t']:+.2f})")
         if pooled_now and pooled_before:
@@ -486,6 +524,13 @@ def plan(snapshots: list[dict]) -> list[Decision]:
                        f"{pooled_now['league']}, n={pooled_now['n']}")
             if "accuracy" in pooled_now:
                 reason += f" at {pooled_now['accuracy']:.1f}% accuracy"
+        if stat.get("funded"):
+            # Never silent. A funded cell is one the commander put
+            # capital behind by name, and it is judged at a lower bar
+            # for that reason; a queue entry that does not say so
+            # invites a decision taken on the wrong footing.
+            reason += (f". This cell is FUNDED and judged at "
+                       f"t>={this_bar:g}, not the t>={bar:g} family bar")
         if is_parked:
             # Said, not hidden. The cell is only the trigger; on a parked
             # asset the module-wide reading is the entire substance, and
@@ -508,7 +553,13 @@ def plan(snapshots: list[dict]) -> list[Decision]:
         if stat["t"] >= RETIRE_T or before["t"] >= RETIRE_T:
             decision.tier = TIER_PROPOSE
             decision.blocked_reason = (
-                f"below the t>={bar:g} SHIP bar but not measurably harmful: "
+                # NAMED, NOT ASSUMED. "the SHIP bar" is the right words for
+                # an exploratory cell and the wrong ones for a funded cell
+                # judged at 2.39, and dropping the label entirely loses the
+                # sentence's job, which is to say which bar and why.
+                f"below the t>={this_bar:g} "
+                f"{'FUNDED' if stat.get('funded') else 'SHIP'} bar but not "
+                f"measurably harmful: "
                 f"{before['t']:+.2f} then {stat['t']:+.2f}, neither below "
                 f"{RETIRE_T:+.2f}. The ship bar rises with the size of the "
                 f"measured family, so on a family this size it sits above "

@@ -71,6 +71,15 @@ def _snap(day: str, rows: dict, lineup: dict, bar: float = 2.0,
             "n": 300, "t": t_hold, "edge_atr": 0.2, "accuracy": 50.0,
             "n_train": 300, "t_train": t_train,
             "confirmed": bool(t_train >= bar and t_hold >= bar),
+            # THE PER-CELL BAR, which a production row has carried since the
+            # funded family was declared and this fixture did not. Every test
+            # here judges one family at one bar, so row bar == ship_bar and
+            # nothing any existing test asserts changes - but a fixture whose
+            # rows are shaped differently from production rows tests the
+            # fixture. `evolution.cell_bar` reads this key, and until
+            # 2026-12-05 it did not exist to read.
+            "bar": bar,
+            "funded": False,
         }
         per_module.setdefault(module, []).append(t_hold)
     if pooled is None:
