@@ -51,9 +51,25 @@ class ImprovementBot:
         #: Every book this bot may look in, primary first. Order matters only
         #: for a strategy id that exists in both, which must not happen: the
         #: two leagues' ids are distinct by construction.
-        self.portfolio_managers: list[StrategyPortfolioManager] = [portfolio_manager]
+        #: A None PRIMARY USED TO POISON EVERY LOOKUP. `extra` was filtered for
+        #: None and the primary was not, so `portfolio_manager=None` - an
+        #: accepted shape in this repo, used by callers that only want the
+        #: autopsy side - produced [None, book, book]. `_find_strategy` then
+        #: raised AttributeError on the FIRST element and never reached the
+        #: real books. Found 2026-12-04 when proposal_reconcile reported
+        #: CANNOT CHECK for all three retirement rows: the tool was honest
+        #: about a caller that was wrong, and the caller could not have been
+        #: right, because the primary slot cannot hold nothing. Filtered in
+        #: one place now, so the two slots obey the same rule.
+        self.portfolio_managers: list[StrategyPortfolioManager] = [
+            m for m in (portfolio_manager,) if m is not None]
         for extra in (extra_portfolio_managers or ()):
-            if extra is not None and extra is not portfolio_manager:
+            # Identity, not equality: a manager has no __eq__, and `in` on a
+            # list of them would compare by identity anyway - said explicitly
+            # so a future __eq__ cannot quietly change which books are
+            # searched.
+            if extra is not None and not any(extra is m
+                                             for m in self.portfolio_managers):
                 self.portfolio_managers.append(extra)
         self.resolver = resolver or PathResolver()
         self.prediction_ledger = prediction_ledger or JsonPredictionLedger(self.resolver.resolve_predictions_dir())

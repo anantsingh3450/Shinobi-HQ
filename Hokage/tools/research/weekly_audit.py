@@ -1405,6 +1405,35 @@ def main() -> int:
     except Exception as exc:
         text += f"\n\n(evolution policy failed to run: {exc})"
 
+    # WHICH STANDING PROPOSALS HAS REALITY ALREADY ANSWERED?
+    #
+    # Reported ABOVE the sweep on purpose: the sweep writes new proposals, and
+    # a reader should know what is already standing - and what of it is dead -
+    # before being handed more. On 2026-12-04 five rows stood, the oldest a
+    # hundred days old, and THREE described changes already in force. Nothing
+    # in Hokage had ever compared a PENDING row to the live state, so they
+    # simply aged; two had been settled by fund_cells.py twenty-four days
+    # earlier.
+    #
+    # Reports only. Closing a row records the commander's verdict and stays
+    # his (ImprovementBot.resolve_proposal). And wrapped, like coverage_line:
+    # a bookkeeping check must never be able to take the audit down.
+    try:
+        sys.path.insert(0, str(ROOT / "tools" / "ops"))
+        import proposal_reconcile as _recon
+        from bots.improvement.improvement_bot import ImprovementBot
+
+        _books = _recon.both_books()
+        _bot = ImprovementBot(portfolio_manager=_books[0], resolver=None,
+                              extra_portfolio_managers=_books[1:])
+        _section = _recon.render(_recon.reconcile(
+            _bot.load_proposals(), find_strategy=_bot._find_strategy))
+        if _section:
+            text += chr(10) + _section
+    except Exception as exc:
+        text += (f"{chr(10)}{chr(10)}(standing proposals could not be "
+                 f"reconciled: {type(exc).__name__}: {exc})")
+
     # The middle step Hokage never had. The audit above re-SCORES the lineup as
     # it stands and the evolution policy PRUNES what has stopped working;
     # neither can look at a module that works and ask whether one of its own
