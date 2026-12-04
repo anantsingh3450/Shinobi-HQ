@@ -307,6 +307,35 @@ def _same_geometry(current: dict, previous: dict | None) -> bool:
         current.get("geometry") == previous.get("geometry")
 
 
+def _snapshot_gap_days(current: dict, previous: dict | None) -> int | None:
+    """Days between two snapshots, or None when it cannot be read.
+
+    SEPARATE FROM `_far_enough_apart` ON PURPOSE. That rail answers "may these
+    count as distinct evidence", which has a FLOOR and deliberately no
+    ceiling: the audit measures a 105-day window, so two snapshots three weeks
+    apart still share 84 days of tape and are MORE independent than two a week
+    apart, not less. Widening the gap does not weaken the statistics.
+
+    What it does weaken is the SENTENCE. Until 2026-12-04 a retirement was
+    justified in the commander's report as "below the bar for two consecutive
+    audits", and on that date the two newest snapshots were 2026-11-13 and
+    2026-12-04 — twenty-one days, with two Fridays in between when nothing was
+    measured at all. The readings were sound; the word "consecutive" was doing
+    work it had not earned, implying a weekly cadence that had not happened.
+    So the gap is now always stated, and the reader decides what it means.
+    """
+    if previous is None:
+        return None
+    from datetime import date as _date
+
+    try:
+        a = _date.fromisoformat(str(current.get("date")))
+        b = _date.fromisoformat(str(previous.get("date")))
+    except (TypeError, ValueError):
+        return None
+    return abs((a - b).days)
+
+
 def _far_enough_apart(current: dict, previous: dict | None) -> bool:
     """True when two snapshots are separated enough to be distinct evidence.
 
@@ -323,6 +352,55 @@ def _far_enough_apart(current: dict, previous: dict | None) -> bool:
     except (TypeError, ValueError):
         return False
     return abs((a - b).days) >= MIN_DAYS_BETWEEN_SNAPSHOTS
+
+
+def _clears_both_halves(stat: dict, bar: float) -> bool:
+    """Whether a cell clears its bar on the TRAIN half as well as the hold-out.
+
+    THE HOLD-OUT HALF ALONE PROPOSED THREE REVIVALS ON A NEGATIVE EDGE.
+
+    Found 2026-12-04. The revive branch read `stat["t"]`, which is the HOLD-OUT
+    t, and nothing else. Against the 2026-12-04 snapshot that proposed bringing
+    TrendPullback back on two assets, justified in the commander's report as
+    "now measures t=+3.53 on NIFTY over n=412". The other half of the same
+    measurement:
+
+        cell                      t_train   t_hold   snapshot says
+        TrendPullback/NIFTY         -2.74    +3.53   confirmed: False
+        TrendPullback/SENSEX        -1.70    +3.97   confirmed: False
+        TrendPullback/BANKNIFTY     -1.77    +2.76   confirmed: False
+
+    Every one of them measures a NEGATIVE edge on 400-odd train signals and
+    then a strong positive one on 410-odd hold signals. A sign flip between
+    halves is the single thing the train/hold split exists to catch, and the
+    audit had already caught it — `confirmed` was False in the snapshot being
+    read. The branch simply never looked at the field.
+
+    WHY THIS IS THE WORST PLACE FOR IT. A revival ADDS risk: an archived module
+    cannot open a position, a live one competes for a chest. It is Tier 3, so
+    the number in the reason line IS the justification the commander decides
+    on. And TrendPullback was archived on its train half in the first place, so
+    reviving it on the hold-out alone re-ships the thing already judged.
+    Shipping a knob change has required both halves since 2026-08-26; bringing
+    a whole module back was held to less.
+
+    ABSENT IS NOT TRUE. A snapshot written before `t_train` existed, or a cell
+    whose train half had too few signals to measure (`train_below_min_n`),
+    carries no evidence about that half — and no evidence must read as "did not
+    clear it", never as "fine". Refusing is the safe direction: the cost is a
+    revival waiting one more audit, against re-arming a module on noise.
+    """
+    hold_t = stat.get("t")
+    if hold_t is None or hold_t < bar:
+        return False
+    # Prefer the audit's own verdict when it is there: one definition of "both
+    # halves", so the two cannot drift apart.
+    if "confirmed" in stat:
+        return bool(stat["confirmed"])
+    train_t = stat.get("t_train")
+    if train_t is None:
+        return False
+    return train_t >= bar
 
 
 def plan(snapshots: list[dict]) -> list[Decision]:
@@ -344,6 +422,7 @@ def plan(snapshots: list[dict]) -> list[Decision]:
     # weeks of evidence. Without a real gap there is no trend to act on.
     comparable = (_far_enough_apart(current, previous)
                   and _same_geometry(current, previous))
+    gap_days = _snapshot_gap_days(current, previous)
     live_now = _live_pairs(current)
     live_before = _live_pairs(previous) if comparable else {}
     archives: list[Decision] = []
@@ -397,8 +476,10 @@ def plan(snapshots: list[dict]) -> list[Decision]:
                                 else None),
             "asset_is_parked": is_parked,
         }
-        reason = (f"measured below the t>={bar:g} bar for two consecutive "
-                  f"audits ({before['t']:+.2f} then {stat['t']:+.2f})")
+        gap_text = f", {gap_days} days apart" if gap_days is not None else ""
+        reason = (f"measured below the t>={bar:g} bar in both of the last two "
+                  f"audits{gap_text} "
+                  f"({before['t']:+.2f} then {stat['t']:+.2f})")
         if pooled_now and pooled_before:
             reason += (f"; {name} measures {pooled_before['t']:+.2f} then "
                        f"{pooled_now['t']:+.2f} pooled across the "
@@ -516,17 +597,25 @@ def plan(snapshots: list[dict]) -> list[Decision]:
     for asset, per_module in (current.get("measurements") or {}).items():
         for module, stat in per_module.items():
             info = lineup.get(module) or {}
-            if info.get("status") != "ARCHIVED" or stat["t"] < bar:
+            if info.get("status") != "ARCHIVED":
                 continue
+            if not _clears_both_halves(stat, bar):
+                continue
+            train_t = stat.get("t_train")
             decisions.append(Decision(
                 action="revive",
                 tier=TIER_PROPOSE,
                 strategy_id=info.get("strategy_id", module),
                 strategy_name=info.get("name", module),
                 asset=asset,
-                reason=(f"archived, but now measures t={stat['t']:+.2f} on {asset} "
-                        f"over n={stat['n']}"),
+                reason=(f"archived, but now clears the t>={bar:g} bar on BOTH "
+                        f"halves on {asset}: train {train_t:+.2f} "
+                        f"(n={stat.get('n_train', 0)}), "
+                        f"hold {stat['t']:+.2f} (n={stat['n']})"),
                 evidence={"t_now": round(stat["t"], 2), "n_now": stat["n"],
+                          "t_train": (round(train_t, 2)
+                                      if train_t is not None else None),
+                          "n_train": stat.get("n_train"),
                           "measured_on": current.get("date")},
                 blocked_reason=("reviving a strategy ADDS risk, so it is never "
                                 "autonomous — commander decides"),

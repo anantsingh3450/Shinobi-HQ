@@ -50,14 +50,29 @@ def _snap(day: str, rows: dict, lineup: dict, bar: float = 2.0,
     usually does, so this default keeps every test written before that rail
     existed saying exactly what it always said. A test that needs the two to
     DISAGREE passes `pooled=` and says so out loud.
+
+    BOTH HALVES, from 2026-12-04. A production cell carries `t_train` and
+    `t` and the audit's own `confirmed` verdict; this fixture wrote only `t`,
+    which stopped being a model of a cell once `_clears_both_halves` started
+    guarding revivals. A one-number model of a two-half measurement cannot
+    express the thing the train/hold split exists to catch.
+
+    One `t` in `rows` therefore sets BOTH halves to that value, which is what
+    every test written before this assumed: a cell at -1.2 is below the bar on
+    both halves, a cell at +4.2 clears both. A test that needs the halves to
+    DISAGREE — the TrendPullback case, -2.74 train against +3.53 hold — passes
+    a (train, hold) tuple and says so out loud, exactly like `pooled=`.
     """
     measurements: dict[str, dict] = {}
     per_module: dict[str, list[float]] = {}
     for (module, asset), t in rows.items():
+        t_train, t_hold = t if isinstance(t, tuple) else (t, t)
         measurements.setdefault(asset, {})[module] = {
-            "n": 300, "t": t, "edge_atr": 0.2, "accuracy": 50.0
+            "n": 300, "t": t_hold, "edge_atr": 0.2, "accuracy": 50.0,
+            "n_train": 300, "t_train": t_train,
+            "confirmed": bool(t_train >= bar and t_hold >= bar),
         }
-        per_module.setdefault(module, []).append(t)
+        per_module.setdefault(module, []).append(t_hold)
     if pooled is None:
         pooled = {FIXTURE_LEAGUE: {
             module: {"n": 300 * len(ts), "t": sum(ts) / len(ts),
@@ -283,6 +298,24 @@ def test_a_revival_is_never_autonomous_however_well_it_measures():
     for d in revivals:
         assert not d.is_autonomous
         assert d.blocked_reason
+
+
+def test_a_revival_needs_both_halves_not_the_flattering_one():
+    """2026-12-04: the first audit in three weeks proposed reviving
+    TrendPullback on NIFTY at "t=+3.53 over n=412" while the same snapshot
+    measured -2.74 on its train half and recorded `confirmed: False`.
+
+    Reviving ADDS risk and is Tier 3, so that one number WAS the justification
+    the commander would have decided on. Full evidence and the rail live in
+    tests/unit/bots/autonomous/test_a_revival_was_priced_on_its_flattering_half.py;
+    this keeps the tier file honest about it too.
+    """
+    lineup = dict(TWO_LIVE)
+    lineup["mod-b"] = {**lineup["mod-b"], "status": "ARCHIVED"}
+    rows = {("mod-b", "GOLDM"): (-2.74, 4.2)}   # (train, hold)
+    prev = _snap("2026-08-14", rows, lineup)
+    now = _snap("2026-08-21", rows, lineup)
+    assert [d for d in ev.plan([now, prev]) if d.action == "revive"] == []
 
 
 def test_the_policy_still_reports_its_verdict_while_disarmed(monkeypatch):
