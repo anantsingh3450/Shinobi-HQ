@@ -58,7 +58,7 @@ _REDACTIONS: tuple[tuple[re.Pattern[str], str], ...] = (
         re.compile(
             r"(request_token|access_token|public_token|refresh_token|enctoken"
             r"|api_key|api_secret|apikey|totp|password|checksum|sess_id|session_token"
-            r"|authorization)"
+            r"|authorization|hokage_deadman_url)"
             r"(=|%3D|\"\s*:\s*\"|'\s*:\s*'|:\s*)"
             r"(?!token\b)"
             r"([^&\s\"'},;]{4,})",
@@ -69,11 +69,52 @@ _REDACTIONS: tuple[tuple[re.Pattern[str], str], ...] = (
 )
 
 
+#: Hosts whose URL PATH is itself the credential. Every pattern above keys on
+#: a LABEL - "request_token=", "Authorization:" - and a capability URL has no
+#: label: `hc-ping.com/<uuid>` IS the secret. So the whole block above was
+#: blind to it, and on 2026-12-01 a DNS failure put the commander's dead-man
+#: ping URL into `requests`' exception text; 28 lines across two log files
+#: carried the token in plaintext, with `deadman.py` carefully logging only
+#: the host on the same line.
+#:
+#: MATCHED BY HOST, NOT BY THE SHAPE OF THE VALUE. healthchecks.io serves both
+#: UUID ping URLs and ping-key-plus-slug URLs, so a pattern that insisted on a
+#: UUID would have missed half of its own service's URLs - the same mistake
+#: `url_problem` in deadman.py deliberately refuses to make.
+CAPABILITY_HOSTS: tuple[str, ...] = ("hc-ping.com", "healthchecks.io")
+
+_CAPABILITY_URL = re.compile(
+    r"(https?://(?:"
+    + "|".join(re.escape(h) for h in CAPABILITY_HOSTS)
+    + r")/)[^\s\"'<>,;)]+",
+    re.IGNORECASE,
+)
+
+#: urllib3 and requests SPLIT the URL across one message: the host lands in
+#: `host='hc-ping.com'` and the path arrives later as `with url: /<secret>`,
+#: so there is no single URL string to match. Applied only when the same text
+#: names a capability host, so an ordinary request keeps its path in the log -
+#: a redaction that swallowed every URL path would cost every HTTP diagnosis
+#: in the system to protect one value.
+_SPLIT_URL_PATH = re.compile(r"(\bwith url: )/\S+", re.IGNORECASE)
+
+
+def names_capability_host(text: str) -> bool:
+    """Whether this line mentions a host whose path is a credential."""
+    low = text.lower()
+    return any(host in low for host in CAPABILITY_HOSTS)
+
+
 def redact(text: object) -> str:
     """Return `text` with every known credential shape replaced."""
     out = str(text)
     for pattern, replacement in _REDACTIONS:
         out = pattern.sub(replacement, out)
+    # The group keeps the label: a line that hides the shape of its own
+    # leak is harder to audit than one that names it.
+    out = _CAPABILITY_URL.sub(r"\1<REDACTED>", out)
+    if names_capability_host(out):
+        out = _SPLIT_URL_PATH.sub(r"\1/<REDACTED>", out)
     return out
 
 

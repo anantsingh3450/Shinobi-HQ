@@ -138,6 +138,36 @@ def safe_host(url: str | None) -> str:
         return "(unparseable)"
 
 
+def scrub_url(text: str, url: str | None) -> str:
+    """`text` with the ping URL, and its path alone, replaced.
+
+    THE EXCEPTION TEXT IS WRITTEN BY SOMEBODY ELSE. `safe_host` protects
+    every line this module composes, and on 2026-12-01 a DNS failure still
+    put the whole capability token on disk: `requests` renders the URL into
+    its own message ("...with url: /<the secret>"), `_note_failure` logged
+    that message as %s, and 28 lines across two log files carried the token
+    in plaintext while the host beside it was being carefully masked.
+
+    An exact replacement, not a pattern. We hold the value, so there is
+    nothing to guess and nothing to miss - and the path is replaced on its
+    own too, because urllib3 splits the URL, putting the host in `host='...'`
+    and the path in `with url: /...`, so the full URL never appears as one
+    string to replace.
+
+    SCRUB BEFORE TRUNCATING. A 120-character slice can cut the URL in half,
+    and half a URL matches neither form.
+    """
+    if not url:
+        return text
+    out = text.replace(url, f"{safe_host(url)}/<REDACTED>")
+    path = urlsplit(url).path
+    # A path too short to be a credential is not worth masking, and masking
+    # "/" would rewrite every slash in the line.
+    if len(path.strip("/")) >= 8:
+        out = out.replace(path, "/<REDACTED>")
+    return out
+
+
 def _default_transport(url: str, body: str, timeout: float) -> bool:
     import requests
 
@@ -214,7 +244,8 @@ class DeadMansSwitch:
 
     def _note_failure(self, exc: Exception | None) -> None:
         self._consecutive_failures += 1
-        detail = f": {str(exc)[:120]}" if exc else ""
+        # Scrub FIRST, then truncate: see scrub_url.
+        detail = f": {scrub_url(str(exc), self._url)[:120]}" if exc else ""
         if self._consecutive_failures == 1:
             logger.warning(
                 "Dead man's switch: heartbeat to %s failed%s. The service "
