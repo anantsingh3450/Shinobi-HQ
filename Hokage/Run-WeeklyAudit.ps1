@@ -40,6 +40,25 @@
 # ErrorActionPreference='Stop' before the audit even starts -- writes a dated
 # log saying what happened. tools/ops/job_watch.py is the alarm; this is the
 # postmortem.
+# -IfStale makes this a CATCH-UP rather than the weekly run: the audit
+# exits 0 having measured nothing when a current snapshot already exists,
+# so this same script can be scheduled daily as well as weekly. See
+# CATCHUP_AFTER_DAYS in weekly_audit.py for why the bar is eight days.
+#
+# ONE SCRIPT AND NOT A SECOND ONE, for the reason
+# tools/ops/HokageProcess.ps1 gives: two copies of a job drift, and the
+# half that drifts is whichever one nobody ran that week. The
+# broker-session pre-check, the stderr handling and the dated log are
+# exactly what a hand-rolled catch-up would have been missing - and each
+# of them exists because something went wrong once.
+#
+# The broker check STAYS even though load_bars can now measure from the
+# archive without a token. A token-less run measures a window that may end
+# early, and relaxing a guard is not something to do in the same change
+# that added a fallback. The catch-up is scheduled on weekdays after the
+# commander's morning login, which is when a token exists.
+param([switch]$IfStale)
+
 $ErrorActionPreference = 'Stop'
 
 $Root = 'C:\Users\anant\OneDrive\Documents\AI PROJECT\AI COMMAND CENTRE\Hokage'
@@ -68,7 +87,9 @@ try {
         exit 1
     }
 
-    Write-AuditLog "START: running weekly_audit.py --telegram"
+    $auditArgs = @('--telegram')
+    if ($IfStale) { $auditArgs += '--if-stale' }
+    Write-AuditLog "START: running weekly_audit.py $($auditArgs -join ' ')"
     # A LINE ON STDERR IS NOT A FAILURE, AND POWERSHELL 5.1 DISAGREES.
     #
     # With 2>&1 on a native command, 5.1 wraps every stderr LINE in a
@@ -91,7 +112,7 @@ try {
     $previousPreference = $ErrorActionPreference
     $ErrorActionPreference = 'Continue'
     try {
-        & $Python (Join-Path $Root 'tools\research\weekly_audit.py') --telegram 2>&1 |
+        & $Python (Join-Path $Root 'tools\research\weekly_audit.py') @auditArgs 2>&1 |
             Out-File -FilePath $Log -Append -Encoding utf8
         $code = $LASTEXITCODE
     } finally {
