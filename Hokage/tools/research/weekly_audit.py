@@ -276,6 +276,47 @@ from hokage.research.proposals import MEASUREMENT_BASIS  # noqa: E402
 GEOMETRY = f"{MEASUREMENT_BASIS}+bar{SHIP_BAR:.2f}"
 
 SNAPSHOT_DIR = BRAIN / "research" / "snapshots"
+
+#: Days the newest snapshot may age before `--if-stale` runs the audit anyway.
+#:
+#: WHY A CATCH-UP EXISTS AT ALL. Measured 2026-12-04: the newest snapshot was
+#: 2026-11-13, twenty-one days old. The loop had not advanced since. Nothing
+#: was broken — the Friday 23:45 trigger simply found the laptop shut on
+#: 11-20 and on 11-27 (zero journal rows on either day, so the host was off),
+#: and `StartWhenAvailable` fired its one catch-up on Monday 11-30 at 11:38
+#: where it was terminated. There was no second attempt, because a weekly
+#: appointment is the whole mechanism.
+#:
+#: That is not a scheduling detail. `evolution.plan()` retires a module only
+#: on two audits that agree, so a skipped run does not postpone a decision —
+#: it stops the clock that would justify one. Three weeks of a shut laptop
+#: bought three weeks of a lineup nobody re-scored.
+#:
+#: EIGHT DAYS, not seven. Friday to Friday is seven, so a bar of seven would
+#: let a successful run be re-run the following Friday before its own trigger
+#: fired, and two snapshots a day apart are the same tape measured twice
+#: (`evolution.MIN_DAYS_BETWEEN_SNAPSHOTS`). Eight gives the weekly trigger a
+#: day of priority and still catches a single miss on the next weekday.
+CATCHUP_AFTER_DAYS = 8
+
+
+def newest_snapshot_date() -> date | None:
+    """The newest dated snapshot, BY FILENAME.
+
+    Not by mtime: a snapshot copied, restored from a backup or touched by an
+    editor would otherwise read as this week's measurement. The filename is
+    the date the audit claims to have measured, which is the thing that
+    matters here.
+    """
+    if not SNAPSHOT_DIR.is_dir():
+        return None
+    found: list[date] = []
+    for path in SNAPSHOT_DIR.glob("*.json"):
+        try:
+            found.append(date.fromisoformat(path.stem))
+        except ValueError:
+            continue
+    return max(found) if found else None
 PORTFOLIO_DIR = BRAIN / "portfolio"
 
 
@@ -1164,6 +1205,27 @@ def main() -> int:
     dry_run = "--dry-run" in args
     telegram = "--telegram" in args
 
+    # --if-stale makes this job IDEMPOTENT so it can be scheduled daily
+    # without measuring the same week twice. See CATCHUP_AFTER_DAYS. A run
+    # that finds a current snapshot exits 0 having done nothing, which is the
+    # whole point: the weekly Friday trigger keeps its properties (every
+    # market shut, the week's tape whole, a live token) and this only speaks
+    # up when that trigger did not get its chance.
+    if "--if-stale" in args:
+        newest = newest_snapshot_date()
+        if newest is None:
+            print("--if-stale: no snapshot has ever been written; measuring.")
+        else:
+            age = (date.today() - newest).days
+            if age < CATCHUP_AFTER_DAYS:
+                print(f"--if-stale: newest snapshot is {newest} "
+                      f"({age}d old, bar {CATCHUP_AFTER_DAYS}d). "
+                      f"Nothing to catch up; exiting without measuring.")
+                return 0
+            print(f"--if-stale: newest snapshot is {newest} "
+                  f"({age}d old, bar {CATCHUP_AFTER_DAYS}d). "
+                  f"The weekly run was missed; measuring now.")
+
     end = datetime.now(timezone.utc)
 
     lineup = live_lineup()
@@ -1191,6 +1253,29 @@ def main() -> int:
         print("No asset could be measured — is the broker session live? "
               "Refusing to write an empty snapshot.")
         return 1
+
+    # MEASURED FROM THE ARCHIVE ALONE IS STILL MEASURED — but it must say so.
+    # `signal_lab.load_bars` now falls back to the archive when the Kite
+    # top-up raises, instead of failing the symbol. That turns "no snapshot at
+    # all" into "a snapshot whose window may end a day or two early", and the
+    # difference has to be legible or a stale window gets read as a fresh one.
+    import signal_lab as _sl
+    topup_note = ""
+    if _sl.TOPUP_FAILURES:
+        names = sorted({s for s, _ in _sl.TOPUP_FAILURES})
+        first = _sl.TOPUP_FAILURES[0][1]
+        parts = [
+            "", "-" * 60, "MEASURED WITHOUT A LIVE TOP-UP",
+            f"  {len(names)} symbol(s) read from the candle archive only: " + ", ".join(names),
+            f"  first reason: {first}",
+            "",
+            "  The archive keeps every candle it has ever seen, so these",
+            "  measurements are real tape - but the window may end earlier",
+            "  than the one requested. Treat the reading as a floor, and",
+            "  check the candle sync before acting on a change in it.",
+        ]
+        topup_note = chr(10).join(parts)
+        print(topup_note)
 
     today = date.today().isoformat()
     current = {
@@ -1275,6 +1360,8 @@ def main() -> int:
     # A parked asset is deliberately absent from the orphan list, so it needs
     # its own section or it is never spoken about again.
     text += chr(10) + parked_watch(measurements)
+    if topup_note:
+        text += chr(10) + topup_note
 
     # After the parked watch deliberately. That section asks whether a parked
     # asset has earned its way back on the MODEL; this one asks whether the

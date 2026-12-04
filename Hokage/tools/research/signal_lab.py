@@ -464,6 +464,16 @@ def _front_contract(symbol: str) -> str:
                key=lambda i: i["expiry"])["tradingsymbol"]
 
 
+#: Symbols whose Kite top-up failed during this process, with the reason.
+#:
+#: A LIST AND NOT A LOG LINE, because the caller has to be able to say it out
+#: loud. A measurement taken from the archive alone is valid evidence, but it
+#: may end earlier than the window it was asked for, and a snapshot stamped
+#: with today's date while measuring tape that stops on Friday is exactly the
+#: kind of cheerful line that gets read as a claim about something else.
+TOPUP_FAILURES: list[tuple[str, str]] = []
+
+
 def load_bars(symbol: str, start: str, end: str) -> list[dict]:
     """Bars for [start, end], ARCHIVE FIRST, Kite as the fallback.
 
@@ -476,12 +486,42 @@ def load_bars(symbol: str, start: str, end: str) -> list[dict]:
     Reading the archive first makes the series grow instead: anything ever seen
     stays seen. Anything the archive is missing is fetched from Kite and WRITTEN
     THROUGH, so simply using the labs deepens the corpus.
+
+    THE TOP-UP IS AN IMPROVEMENT TO THE ANSWER, NOT THE ANSWER.
+
+    2026-12-04: the weekly audit produced NO SNAPSHOT for 21 days. Two Fridays
+    the laptop was shut, and the one catch-up run was killed — but the deeper
+    reason it could not simply be re-run is here. `_fetch_from_kite` raises
+    when the Zerodha token is dead, which is every hour outside a weekday
+    session, and that exception used to escape from a branch whose archive read
+    had ALREADY SUCCEEDED. The audit catches it per symbol, so every asset
+    landed in `failed` and the run ended "No asset could be measured — is the
+    broker session live?" with 105 days of tape sitting in the archive unread.
+
+    A dead broker session must not be able to erase what the archive already
+    holds. The doctrine this file was written on is that "anything ever seen
+    stays seen"; obeying it means the fallback is the cached series, not an
+    error. The run is then honest-but-shorter rather than absent, and the
+    caller is told which symbols it happened to so a stale window is never
+    mistaken for a fresh one.
+
+    The COLD path below is deliberately NOT guarded the same way. With nothing
+    archived and no connection there is genuinely no tape, and returning an
+    empty list there would read as "this module found no setups" — a
+    fabricated verdict — rather than "nobody could look".
     """
     from candle_archive import load as archive_load, remember
 
     cached = archive_load(symbol, start, end)
     if cached:
-        fresh = _fetch_from_kite(symbol, start, end)
+        try:
+            fresh = _fetch_from_kite(symbol, start, end)
+        except Exception as exc:
+            # See THE TOP-UP IS AN IMPROVEMENT note in this docstring. The
+            # archive read above already succeeded; a dead token must not
+            # throw that away.
+            TOPUP_FAILURES.append((symbol, f"{type(exc).__name__}: {exc}"))
+            return cached
         if len(fresh) > len(cached):
             remember(symbol, fresh)
             return archive_load(symbol, start, end)

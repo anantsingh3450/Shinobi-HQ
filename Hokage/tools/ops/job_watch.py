@@ -278,14 +278,33 @@ def main() -> int:
         reason = " | ".join(problems)
         if not state.alerted or reason != state.last_reason:
             body = "\n\n".join(f"- {p}" for p in problems)
-            _send(
+            delivered = _send(
                 "HOKAGE IS NOT LEARNING\n\n" + body +
                 "\n\nThis watches the work, not the scheduler: a task can exit "
                 "0 having done nothing. Check the newest log under logs\\ and "
                 "re-run the job by hand."
             )
-            state.alerted = True
-            state.last_reason = reason
+            # THE LATCH FOLLOWS THE DELIVERY, NOT THE ATTEMPT.
+            #
+            # `_send` returns False on every failure path - no uplink module,
+            # uplink disabled, Telegram rejecting the message. Until
+            # 2026-12-04 its return value was DISCARDED and `alerted` was set
+            # regardless, so a single failed send marked the alarm as spoken
+            # and this watcher went quiet about that problem for good. The
+            # failure mode is not hypothetical: Telegram has rejected Hokage's
+            # Markdown before and silently ate the alert.
+            #
+            # An alarm nobody received has not been raised. Staying unlatched
+            # costs at most one repeat per day, because this job is scheduled
+            # daily - that is not a flood, and it is the direction that fails
+            # safe. `last_reason` moves with the latch, so a problem that
+            # recovers and returns still speaks.
+            if delivered:
+                state.alerted = True
+                state.last_reason = reason
+            else:
+                print("     (alert NOT delivered - staying unlatched so "
+                      "tomorrow's check speaks again)")
     elif state.alerted:
         _send("Recovered: the candle archive and the audit snapshots are "
               "both current again.")
