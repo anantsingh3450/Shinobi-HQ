@@ -210,8 +210,28 @@ def test_the_guard_does_not_short_circuit_the_tick():
     # this trap, and that comment is the reason it stays understood.
     code = " ".join(line.split("#")[0] for line in block.splitlines())
     assert "continue" not in code
-    assert block.count('_segment_shut_today("NSE")') == 1
-    assert block.count('_segment_shut_today("MCX")') == 1
+
+    # ONE GATE PER REPORT, counted inside each report's own block.
+    #
+    # AMENDED 2026-12-07. This read `block.count('..("MCX")') == 1` over both
+    # reports together, which stopped being the right question when the index
+    # report started ASKING about MCX: it fires at 15:35 and MCX trades until
+    # 23:30, so it now tells the commander the commodity league is still
+    # running - and withholds that sentence when the calendar says MCX is
+    # shut, since a holiday closes one league and not both. That is a second
+    # mention of MCX in the index block and not a second gate, so the count
+    # has to be taken per block to keep meaning what it meant.
+    equity, mcx = block.split("# MCX Arena's own evening plain-language")
+    assert equity.count('_segment_shut_today("NSE")') == 1
+    assert mcx.count('_segment_shut_today("MCX")') == 1, (
+        "the MCX report must gate on its own league exactly once")
+    assert equity.count('_segment_shut_today("NSE")') == 1
+    assert mcx.count('_segment_shut_today("NSE")') == 0, (
+        "the MCX report must not be gated by the equity calendar")
+    # The equity report may ASK about MCX, but must never be GATED by it: its
+    # own skip branch is the one that logs, and that branch is NSE's.
+    assert 'Skipping the equity end-of-day report' in equity
+    assert equity.count("Skipping the") == 1
 
 
 def test_an_unreadable_calendar_leaves_both_reports_sending():

@@ -23,6 +23,17 @@ def humanize_instrument(symbol: str) -> str:
     """Turn an option contract symbol into a plain-English description.
 
     NIFTY2672124150CE -> "a Nifty CALL option (a bet the index would go UP)".
+
+    THE COMMODITY ROOTS WERE MISSING. `_INDEX_NICE` above holds indices only,
+    so every MCX trade fell through to `root.title()` and this report - the
+    one the commander actually reads - called them "Goldm", "Silverm",
+    "Crudeoil" and "Naturalgas". GOLDM is Gold MINI, and the fact that it is
+    the mini contract is exactly what a name is supposed to carry; saying so
+    is why `shared.instrument.DISPLAY_NAMES` was built in the first place,
+    after an alert read "SILVERM26AUG237000CE" and nothing explained it.
+    This report never used that table. It does now, with the index table kept
+    as an override because it says "Nifty" where the shared one says
+    "Nifty 50", and the surrounding sentence reads better short.
     """
     s = (symbol or "").upper()
     index = None
@@ -33,7 +44,15 @@ def humanize_instrument(symbol: str) -> str:
     if index is None:
         m = re.match(r"^([A-Z]+)", s)
         index = m.group(1) if m else s
-    nice = _INDEX_NICE.get(index, index.title())
+    if index in _INDEX_NICE:
+        nice = _INDEX_NICE[index]
+    else:
+        try:
+            from shared.instrument import DISPLAY_NAMES
+            nice = DISPLAY_NAMES.get(index, index.title())
+        except Exception:
+            # A report must still go out if the import ever breaks.
+            nice = index.title()
     if s.endswith("CE"):
         return f"a {nice} CALL option (a bet that {nice} would go UP)"
     if s.endswith("PE"):
@@ -71,8 +90,25 @@ def build_plain_report(
     closed_trades: list[dict[str, Any]],
     open_trades: list[dict[str, Any]],
     date_label: str,
+    *,
+    league: str = "Hokage",
+    also_running: str = "",
 ) -> str:
     """Compose the full plain-language report.
+
+    WHICH LEAGUE, AND WHETHER THE DAY IS ACTUALLY OVER. `league` names the
+    book this report covers; `also_running` is a closing sentence for a league
+    still trading when this one has shut. Both exist because this report went
+    out at 15:35 under the whole system's name saying "No trades today" while
+    the MCX evening session had eight hours left to run.
+
+    Measured 2026-12-07 over the real ledger: of the 41 days carrying a
+    non-phantom entry, 31 were days MCX traded and the index did not, and 92
+    of 117 real MCX entries were opened at or after 16:00 IST. So on most of
+    Hokage's trading days this recap announced a quiet day before most of
+    that day's trades existed. GOLDM's SessionShift window is 17:00-18:30
+    IST, which is after this report by construction, so the trade that
+    exposed it could not have been anything else.
 
     Each dict in ``closed_trades`` should carry: symbol, entry_price,
     exit_price, quantity, pnl, exit_reason, closed_at_label (optional),
@@ -90,11 +126,22 @@ def build_plain_report(
     none.
     """
     lines: list[str] = []
-    lines.append(f"📊 Hokage — how today went ({date_label})")
+    lines.append(f"📊 {league} — how today went ({date_label})")
     lines.append("")
 
+    # "in the Index Dojo" rather than nothing, so the sentence cannot be read
+    # as a statement about the whole system. The default stays unqualified for
+    # the callers that really do mean all of Hokage.
+    scope = "" if league == "Hokage" else f" in the {league}"
+
     if not closed_trades and not open_trades:
-        lines.append("No trades today — Hokage watched the market but didn't find a setup worth the risk. A quiet day is a fine day; it only trades when the odds look right.")
+        lines.append(
+            f"No trades{scope} today — Hokage watched the market but didn't "
+            f"find a setup worth the risk. A quiet day is a fine day; it only "
+            f"trades when the odds look right.")
+        if also_running:
+            lines.append("")
+            lines.append(also_running)
         return "\n".join(lines)
 
     # ---- closed trades -------------------------------------------------
@@ -244,6 +291,14 @@ def build_plain_report(
                 else:
                     tail += "."
             lines.append(f"• Hokage is holding {what}, bought at ₹{entry:,.2f}.{tail}")
+
+    # Before the sign-off, because "how today went" is not true yet while
+    # another league is still trading. A report with trades in it needs this
+    # as much as an empty one does: it is the DAY that is unfinished, not the
+    # book.
+    if also_running:
+        lines.append("")
+        lines.append(also_running)
 
     lines.append("")
     lines.append("Remember: this is paper money on real prices — practice, not real cash. 🧪")

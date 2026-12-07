@@ -1028,7 +1028,22 @@ class AutonomousTradingBot:
                                 self._describe_today())
                         else:
                             try:
-                                report = self.build_eod_plain_report()
+                                # THE INDEX LEAGUE ONLY, AND IT HAS TO SAY SO.
+                                # This fires at 15:35 and MCX trades until
+                                # 23:30, so an unqualified "No trades today"
+                                # was false on 31 of the 41 days Hokage has
+                                # actually opened a position. The MCX sentence
+                                # is withheld when MCX is shut, because a
+                                # holiday closes one league and not both.
+                                still_open = (
+                                    "The MCX commodity league is still trading "
+                                    "until 23:30 tonight — it gets its own "
+                                    "report then. This one covers the index "
+                                    "league only."
+                                    if not self._segment_shut_today("MCX") else "")
+                                report = self.build_eod_plain_report(
+                                    league="Index Dojo",
+                                    also_running=still_open)
                                 if self.telegram_bot and self.telegram_bot.enabled:
                                     self.telegram_bot.send_message(report)
                                 logger.info("Sent plain-language end-of-day report.")
@@ -1047,9 +1062,11 @@ class AutonomousTradingBot:
                                 self._describe_today())
                         else:
                             try:
+                                # The league belongs in the header, not welded
+                                # onto the date label.
                                 mcx_report = self.build_eod_plain_report(
                                     account_id="paper_mcx", venue_id="paper_mcx",
-                                    title=f"MCX Arena — {ist_now.strftime('%A, %d %b %Y')}",
+                                    league="MCX Commodity Arena",
                                 )
                                 if self.telegram_bot and self.telegram_bot.enabled:
                                     self.telegram_bot.send_message(mcx_report)
@@ -4780,7 +4797,7 @@ class AutonomousTradingBot:
             ),
         }
 
-    def build_eod_plain_report(self, account_id: str = "paper", venue_id: str | None = None, title: str | None = None) -> str:
+    def build_eod_plain_report(self, account_id: str = "paper", venue_id: str | None = None, title: str | None = None, league: str = "Hokage", also_running: str = "") -> str:
         """A plain-English recap of today's trades a non-trader can follow.
 
         Numbers come straight from the paper account (never guessed); exit
@@ -4857,7 +4874,8 @@ class AutonomousTradingBot:
                 "unrealized_pnl": unreal,
             })
 
-        return build_plain_report(closed, open_trades, date_label)
+        return build_plain_report(closed, open_trades, date_label,
+                                  league=league, also_running=also_running)
 
     def _close_all_positions(self, reason: str) -> int:
         """Liquidate every tracked open position WITH full exit bookkeeping.
