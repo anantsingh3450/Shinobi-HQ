@@ -80,6 +80,15 @@ MIN_DECISIONS_FOR_A_FULL_SESSION = 20
 #: change classification once they stop counting — 2026-07-27 and 2026-09-21
 #: were entirely blind while being scored as recorded sessions.
 #:
+#: BLINDNESS IS SCORED BY DOMINANCE, NOT UNANIMITY. The first cut of this rule
+#: asked for `sighted == 0`, which left the other three of those five days in
+#: `partial` — and `partial` is a statement about how much evidence a session
+#: produced, not about why. Re-measured 2026-12-07 across 125 sessions: three
+#: move from partial to BLIND, `covered` does not change, and every one of
+#: them was 91-96% blind (09-04 3 sighted of 33, 11-05 3 of 75, 12-02 4 of
+#: 52). A session that could see for 4 of 52 scans had a login problem, and
+#: calling it thin points the fix at the wrong thing.
+#:
 #: These are the causes actually observed in the table, not a guess at what an
 #: outage might look like. Every one is a broker/line/auth failure reaching
 #: the scan loop, and a row carrying any of them is not evidence of sight.
@@ -159,10 +168,24 @@ def coverage(start: dt.date, end: dt.date) -> dict:
     covered, partial, missed, blind = [], [], [], []
     for day in sessions:
         total, sighted = seen.get(day, (0, 0))
+        unsighted = total - sighted
         if total == 0:
             missed.append(day)
         elif sighted == 0:
             # Awake, writing rows, and unable to see a single price.
+            blind.append(day)
+        elif sighted < MIN_DECISIONS_FOR_A_FULL_SESSION and unsighted > sighted:
+            # DOMINANT, NOT UNANIMOUS. `sighted == 0` alone is a unanimity
+            # test, and one late sighted row was enough to relabel an outage
+            # as thin evidence: 2026-12-02 wrote 52 rows, 48 of them "Venue
+            # is not connected", and scored `partial`. That label points at
+            # the AMOUNT of evidence; the cause was a login that never
+            # happened. The two buckets exist because the fixes differ -
+            # missed is a process or a machine, blind is a login - so the
+            # bucket has to follow the cause, and a day whose blindness
+            # outweighs its sight belongs here. It also puts the day back
+            # into `dark` below, which is what makes it extend a blackout
+            # run instead of silently breaking one.
             blind.append(day)
         elif sighted < MIN_DECISIONS_FOR_A_FULL_SESSION:
             partial.append(day)
@@ -228,7 +251,7 @@ def main() -> int:
     print(f"    partial         {out['partial']}   "
           f"(fewer than {MIN_DECISIONS_FOR_A_FULL_SESSION} sighted decisions)")
     print(f"    BLIND           {out['blind']}   "
-          f"(awake, but every row was a broker/line outage)")
+          f"(awake, but line/broker outages outweighed what he saw)")
     print(f"    MISSED          {out['missed']}   (no process at all)")
     if out["longest_blackout"]:
         days = out["blackout_days"]
@@ -247,7 +270,8 @@ def main() -> int:
         if line.strip():
             print(line)
 
-    _days("blind sessions (up, but no prices reached him):", out["blind_days"])
+    _days("blind sessions (up, but mostly or wholly without prices):",
+          out["blind_days"])
     _days("missed sessions:", out["missed_days"])
 
     print("\n  " + "-" * 72)

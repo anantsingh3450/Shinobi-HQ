@@ -138,7 +138,20 @@ def test_an_empty_reason_is_not_blindness(monkeypatch, tmp_path):
 # ====================================================== the day that forged it
 def test_the_12_02_shape_is_no_longer_a_covered_session(monkeypatch, tmp_path):
     """THE DEFECT. 48 outage rows and 4 real ones, which is over the
-    20-decision bar on raw rows and far under it on sighted ones."""
+    20-decision bar on raw rows and far under it on sighted ones.
+
+    AMENDED 2026-12-07. This test originally ended
+    `assert out["blind"] == 0, "it saw 4 real prices, so it is partial not
+    blind"` - the unanimity rule, asserted deliberately. That was the wrong
+    call and the file says why three tests further down: the buckets exist
+    because the fixes differ, and BLIND is a login. On 12-02 the commander
+    did not log in; seeing 4 prices out of 52 does not make the fix "boot
+    earlier". `partial` describes how much evidence a day produced, which is
+    a true sentence pointing at the wrong cause. The bucket now follows
+    dominance - see test_a_mostly_blind_day_is_a_blind_day.py. What this test
+    was built to prove is untouched and still asserted first: 48 outage rows
+    must not buy a covered session.
+    """
     day = "2026-12-02"
     brain = _brain(tmp_path,
                    {day: [BLIND_ROW] * 48 + [SIGHTED_ROW] * 4},
@@ -146,8 +159,8 @@ def test_the_12_02_shape_is_no_longer_a_covered_session(monkeypatch, tmp_path):
     mod = _load(monkeypatch, brain)
     out = mod.coverage(dt.date(2026, 12, 1), dt.date(2026, 12, 3))
     assert out["covered"] == 0, "48 outage rows must not buy a covered session"
-    assert out["partial"] == 1
-    assert out["blind"] == 0, "it saw 4 real prices, so it is partial not blind"
+    assert out["blind"] == 1, "48 blind rows against 4 sighted is a blind day"
+    assert out["partial"] == 0
 
 
 def test_a_wholly_blind_day_is_blind_not_covered(monkeypatch, tmp_path):
