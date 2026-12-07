@@ -655,3 +655,171 @@ def confirmed_holidays_from_archive(symbol: str = "NIFTY") -> list[dt.date]:
             out.append(day)
         day += dt.timedelta(days=1)
     return out
+
+
+# =====================================================================
+# WHEN THE ORDINARY SESSION ENDS, WHICH FOR MCX IS NOT A CONSTANT
+# =====================================================================
+#
+# Found 2026-12-07, reading the exit of a GOLDM put that was squared off at
+# 23:15:19 IST. Four production files held the MCX close as the literal
+# 23:30. MCX's own Market Operations page says otherwise, verbatim:
+#
+#     "Monday to Friday: 09:00 A.M. to 11:30 P.M. (up to 11:55 P.M. on
+#     account of day light savings typically between every November and
+#     March of the following year) ... Bullions, Metals and Energy products
+#     are available up to 11:30 pm / 11.55 PM"
+#
+# The extension tracks the US clock: when the United States leaves daylight
+# saving in November its session falls later in IST, so MCX pushes its close
+# out to 23:55 and pulls it back in March.
+#
+# HOKAGE'S OWN TAPE CONFIRMS IT, which is the only reason to trust any of
+# this. Last fifteen-minute candle of each MCX evening in candles.db:
+#
+#     Feb 2026 - 8 Mar 2026     23:45
+#     9 Mar 2026 - 1 Nov 2026   23:15      168 days
+#     from 2 Nov 2026           23:45      24 of 26 days
+#
+# The two transitions land on the two published revisions (circular 068/2026
+# effective 9 March 2026; the November revision effective 2 November 2026).
+# A 23:45 bar is the quarter-hour beginning 23:45, so it exists only if the
+# session ran past 23:45 - which the 23:30 constant says is impossible.
+#
+# WHAT THE WRONG CONSTANT COST, measured the same evening:
+#
+#   - 3,036 of 3,404 MCX rows in the option archive since 2 November (89.2%)
+#     were captured at 23:40 and stamped as the day's SETTLED CLOSE. They
+#     were mid-session marks. That corpus is what the labs measure edge on.
+#   - The in-process chain recorder stopped reading MCX at 23:30, throwing
+#     away the last 25 minutes of every evening's tape.
+#   - session_manager reported CLOSED from 23:30 while the exchange was open.
+#   - The watchdog stopped expecting quotes at 23:30, so a feed that died in
+#     the live 23:30-23:55 window raised no alarm.
+#   - The MCX end-of-day report fires at 23:35 titled "how today went",
+#     twenty minutes before the day ends. That is the same defect fixed for
+#     the index league in 204ea1c, in the other league, and the comment
+#     written there asserting "MCX trades until 23:30" was itself wrong.
+#
+# AND IT FLIPS TWICE A YEAR WITH NOTHING ERRORING - the shape recorded in
+# a-handled-none-reverts-six-fixes. Correct in October, wrong in November,
+# correct again in March, and no exception anywhere.
+
+#: The base close, and the only value used outside an entered window.
+MCX_BASE_CLOSE = dt.time(23, 30)
+
+#: The extended close during the US standard-time months.
+MCX_EXTENDED_CLOSE = dt.time(23, 55)
+
+#: Windows in which the extended close applies, as (first day, last day)
+#: inclusive. ENTERED FROM A PUBLISHED SOURCE, NEVER DERIVED. The start is
+#: the revision's effective date; the end is NOT published in advance, so it
+#: is set to the conservative date described below and must be replaced from
+#: the circular that actually reverts the hours.
+#:
+#: WHY THE END IS DELIBERATELY EARLY. Believing the market is OPEN when it
+#: is shut is the dangerous direction: a square-off derived from a close that
+#: has already passed sits waiting for quotes that never come, which is the
+#: precise hazard _square_off_time was written to prevent on 2026-11-08. So
+#: this window ends on 1 March 2027, before any plausible reversion. From
+#: that date Hokage falls back to 23:30 and loses the last 25 minutes of the
+#: evening until the circular is entered - the cheap failure, not the
+#: expensive one.
+MCX_EXTENDED_CLOSE_WINDOWS: tuple[tuple[dt.date, dt.date], ...] = (
+    (dt.date(2026, 11, 2), dt.date(2027, 3, 1)),
+)
+
+#: Where the hours come from, named in the warning so the fix needs no
+#: memory. Same no-underscores-or-brackets rule as COVERAGE_SOURCE: this
+#: text goes out over legacy Telegram Markdown.
+MCX_HOURS_SOURCE = ("the MCX trading-hours circular at mcxindia.com, "
+                    "Circulars then Trading and Surveillance")
+
+#: The ordinary index close. Unlike MCX this one really is a constant.
+EQUITY_CLOSE = dt.time(15, 30)
+
+
+def ordinary_session_end(day: dt.date, segment: str) -> dt.time:
+    """When this segment's ORDINARY session ends on `day`.
+
+    "Ordinary" means the normal published hours. A special session overrides
+    it and is answered by `session_window`, which callers should still ask
+    first; this function has no opinion about holidays and will happily give
+    the ordinary close for a day the market was shut, because that is what
+    its callers need to label and bound a snapshot.
+
+    THE DATE IS NOT OPTIONAL. Taking the answer from a wall clock is how the
+    seasonal part of this gets lost again: the caller always knows which
+    day's session it is asking about, and two readers disagreeing about that
+    day is the whole defect. Passing None falls back to today and is kept
+    only for the alarm paths that genuinely mean "right now".
+    """
+    seg = (segment or "").upper()
+    if seg != "MCX":
+        return EQUITY_CLOSE
+    if not isinstance(day, dt.date):
+        return MCX_BASE_CLOSE
+    for first, last in MCX_EXTENDED_CLOSE_WINDOWS:
+        if first <= day <= last:
+            return MCX_EXTENDED_CLOSE
+    return MCX_BASE_CLOSE
+
+
+def mcx_hours_covered_until() -> dt.date | None:
+    """The last day an entered extended window covers, or None if none does.
+
+    None is the honest answer when the table holds nothing for the current
+    season, and it means Hokage is using the conservative 23:30.
+    """
+    today = _today()
+    for first, last in MCX_EXTENDED_CLOSE_WINDOWS:
+        if first <= today <= last:
+            return last
+    return None
+
+
+def mcx_hours_warning(today: dt.date | None = None) -> str | None:
+    """The loud line about the MCX hours table, or None when it is fine.
+
+    Mirrors `coverage_warning`: it fires from COVERAGE_WARNING_DAYS out, in
+    the boot log and the morning checklist, and it names the fix. Without
+    it the window lapses in March and Hokage silently goes back to leaving
+    the last 25 minutes of every evening on the table.
+    """
+    today = _today() if today is None else today
+
+    inside = None
+    for first, last in MCX_EXTENDED_CLOSE_WINDOWS:
+        if first <= today <= last:
+            inside = last
+            break
+
+    if inside is None:
+        # Not in a window. That is correct for roughly March to November and
+        # needs no warning; it is only worth saying when a window has just
+        # run out underneath us.
+        for first, last in MCX_EXTENDED_CLOSE_WINDOWS:
+            gone = (today - last).days
+            if 0 < gone <= COVERAGE_WARNING_DAYS:
+                return (f"The MCX extended-hours window ENDED {gone} day"
+                        f"{'' if gone == 1 else 's'} ago, on {last}, so "
+                        "Hokage is now treating 23:30 as the MCX close. If "
+                        "the exchange is still running to 23:55 he is "
+                        "squaring off early, recording no tape after 23:30 "
+                        "and labelling a mid-session snapshot as the day's "
+                        f"close. Enter the current hours from "
+                        f"{MCX_HOURS_SOURCE} in the calendar file under "
+                        "src/hokage/memory/.")
+        return None
+
+    left = (inside - today).days
+    if left > COVERAGE_WARNING_DAYS:
+        return None
+    when = f"TODAY, {inside}" if left == 0 else (
+        f"in {left} day{'' if left == 1 else 's'}, on {inside}")
+    return (f"The MCX extended-hours window runs out {when}. After that "
+            "Hokage falls back to a 23:30 close, which is the safe "
+            "direction but costs the last 25 minutes of every evening "
+            f"while the exchange is still open. Enter the next window from "
+            f"{MCX_HOURS_SOURCE} in the calendar file under "
+            "src/hokage/memory/.")

@@ -73,6 +73,11 @@ SESSION_END = dt.time(15, 30)
 #: mid-session premium into the corpus labelled as a day's settle. The
 #: scheduled run is at 23:40, after both, so this only bites a manual run --
 #: which is exactly when someone is looking at the numbers.
+#: THE BASE HOURS ONLY. MCX's real close is seasonal and lives in
+#: trading_calendar.ordinary_session_end; `session_end_for` asks that when it
+#: is given a date and falls back to this table when it is not. Kept because
+#: 23:30 is genuinely the base close for most of the year and because a
+#: calendar that fails to import must not widen a session.
 SESSION_END_BY_SEGMENT = {
     "NSE": dt.time(15, 30),
     "MCX": dt.time(23, 30),
@@ -140,12 +145,36 @@ def is_before_open(when: dt.datetime | None = None,
     return when.time() < session_start_for(symbol)
 
 
-def session_end_for(symbol: str | None) -> dt.time:
-    """When this underlying's session ends. Unknown symbols get the index
-    close, which is the EARLIER of the two and therefore the permissive
+def session_end_for(symbol: str | None,
+                    day: dt.date | None = None) -> dt.time:
+    """When this underlying's session ends on `day`. Unknown symbols get the
+    index close, which is the EARLIER of the two and therefore the permissive
     answer -- so a new symbol is never silently excluded, only possibly
-    stamped too generously, and the calendar still guards the day itself."""
+    stamped too generously, and the calendar still guards the day itself.
+
+    THE MCX CLOSE IS NOT A CONSTANT AND THIS FUNCTION USED TO SAY IT WAS.
+    MCX runs to 23:55 during the US standard-time months and 23:30 the rest
+    of the year; the table below held 23:30 flat. Measured 2026-12-07: of the
+    3,404 MCX rows archived since the 2 November revision, 3,036 (89.2%) were
+    captured at 23:40 and stamped as the day's SETTLED CLOSE while the market
+    was still trading. The corpus those rows live in is what the labs measure
+    edge on, so a mid-session mark wearing a close's label is not a cosmetic
+    error. See trading_calendar.ordinary_session_end for the evidence.
+
+    `day` DEFAULTS TO NONE AND THAT IS A FALLBACK, NOT THE INTENDED CALL.
+    Every caller here holds the snapshot's own timestamp and passes its date.
+    None means "use the base hours", which is the conservative answer: it can
+    only make this function call a session SHORTER than it was, never longer,
+    and a close that has not happened yet is the error that matters.
+    """
     segment = CALENDAR_SEGMENT.get(str(symbol or "").upper(), "NSE")
+    if day is not None:
+        try:
+            from hokage.memory import trading_calendar
+
+            return trading_calendar.ordinary_session_end(day, segment)
+        except Exception:
+            pass        # the table below is the base, and still true
     return SESSION_END_BY_SEGMENT.get(segment, SESSION_END)
 
 #: How many strikes either side of at-the-money to keep. A vertical spread
@@ -291,7 +320,7 @@ def is_after_close(when: dt.datetime | None = None,
     caller meant before MCX was archived.
     """
     when = when or now_ist()
-    return when.time() >= session_end_for(symbol)
+    return when.time() >= session_end_for(symbol, when.date())
 
 
 def atm_strikes(strikes: list[float], spot: float,
@@ -578,7 +607,7 @@ def _captured_after_close(stamp: str | None, symbol: str | None = None) -> bool:
         return False
     if when.tzinfo is not None:
         when = when.astimezone(IST)
-    return when.time() >= session_end_for(symbol)
+    return when.time() >= session_end_for(symbol, when.date())
 
 
 def coverage() -> dict:

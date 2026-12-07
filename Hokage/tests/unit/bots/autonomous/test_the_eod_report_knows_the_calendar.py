@@ -92,6 +92,13 @@ def _bot(day: dt.date, at: dt.time, monkeypatch):
     Bot = mod.AutonomousTradingBot
     bot._segment_shut_today = lambda seg: Bot._segment_shut_today(bot, seg)
     bot._describe_today = lambda: Bot._describe_today(bot)
+    # The index report tells him MCX is still trading "until HH:MM", and it
+    # ASKS for that time rather than asserting it - because the sentence said
+    # 23:30 as a literal while MCX had been closing at 23:55 since
+    # 2 November 2026. Bound here because these tests RUN the loop, and an
+    # unbound method raised inside the report's own try, which swallowed it
+    # and sent nothing at all.
+    bot._mcx_close_label = lambda: Bot._mcx_close_label(bot)
     return bot, telegram, stop, Bot
 
 

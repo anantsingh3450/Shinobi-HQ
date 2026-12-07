@@ -253,6 +253,26 @@ def main() -> int:
               f"not closed yet.")
         print("  Those rows will be stamped as intraday marks, and")
         print("  closing_snapshots() will correctly exclude them.")
+        # THE SCHEDULED RUN CAN NOW BE ONE OF THESE, which is new and is the
+        # whole point of saying it loudly. `Hokage Candle Sync` fires at
+        # 23:40 and was written when the MCX close was believed to be 23:30.
+        # MCX runs to 23:55 during the US standard-time months, so from
+        # 2 November 2026 this task has been landing FIFTEEN MINUTES BEFORE
+        # the bell. It was stamping those rows as the day's settled close --
+        # 3,036 of 3,404 MCX rows, 89.2%, measured 2026-12-07 -- and now that
+        # the close is correct it stamps them honestly as marks instead,
+        # which means MCX gets NO daily close at all until this task moves.
+        # Nothing is lost: the rows are in option_marks either way. What is
+        # lost is the close, and the fix is one command.
+        if when.strftime("%H:%M") >= "23:30":
+            print()
+            print("  THE DAILY CLOSE IS BEING MISSED, NOT MISLABELLED.")
+            print("  This run is before the close, so MCX records marks and")
+            print("  no close for today. Re-time the nightly task to 23:58,")
+            print("  which is after both the 23:30 and the 23:55 close and")
+            print("  still inside the same calendar day:")
+            print()
+            print('    schtasks /Change /TN "Hokage Candle Sync" /ST 23:58')
 
     from signal_lab import _kite
 

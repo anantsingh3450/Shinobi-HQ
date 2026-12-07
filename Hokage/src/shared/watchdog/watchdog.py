@@ -105,7 +105,29 @@ class Watchdog:
     #: local because core infrastructure must not depend on a broker
     #: integration to decide whether to log.
     FEED_WINDOW_START_IST = dt_time(9, 0)
+    #: THE BASE END ONLY, and never read directly for a decision -- ask
+    #: `feed_window_end` with the day. MCX closes at 23:55 during the US
+    #: standard-time months, so from 2 November 2026 this constant stopped
+    #: expecting quotes 25 minutes before the exchange stopped sending them,
+    #: and a feed that died in that window raised nothing.
     FEED_WINDOW_END_IST = dt_time(23, 30)
+
+    @classmethod
+    def feed_window_end(cls, day=None) -> dt_time:
+        """The end of the widest window a quote could arrive in, on `day`.
+
+        Falls back to the base constant when the calendar cannot be read,
+        because an unreadable calendar must leave this alarm exactly as it
+        was rather than widening it into the night.
+        """
+        if day is None:
+            return cls.FEED_WINDOW_END_IST
+        try:
+            from hokage.memory import trading_calendar
+
+            return trading_calendar.ordinary_session_end(day, "MCX")
+        except Exception:
+            return cls.FEED_WINDOW_END_IST
 
     @classmethod
     def feed_expected_now(cls, now_local: datetime | None = None) -> bool:
@@ -162,7 +184,8 @@ class Watchdog:
 
         if now.weekday() >= 5:
             return False
-        if not (cls.FEED_WINDOW_START_IST <= now.time() < cls.FEED_WINDOW_END_IST):
+        if not (cls.FEED_WINDOW_START_IST
+                <= now.time() < cls.feed_window_end(now.date())):
             return False
         try:
             from hokage.memory import trading_calendar

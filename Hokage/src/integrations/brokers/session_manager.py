@@ -148,6 +148,28 @@ class TradingSessionManager:
             return timezone.utc
 
     @staticmethod
+    def _mcx_close(day) -> dt_time:
+        """MCX's ordinary close on `day`. 23:30 if the calendar is unreadable.
+
+        SEASONAL, NOT CONSTANT. MCX publishes 09:00-23:30 "up to 11:55 P.M.
+        on account of day light savings typically between every November and
+        March of the following year", because the US session falls later in
+        IST once the United States leaves daylight saving. Hokage's own tape
+        shows the switch exactly: the last fifteen-minute bar of an MCX
+        evening is 23:15 for the 168 days from 9 March 2026, and 23:45 on 24
+        of the 26 evenings from 2 November 2026.
+
+        The fallback is the BASE close, never the extended one. Believing the
+        market open when it is shut is the dangerous direction.
+        """
+        try:
+            from hokage.memory import trading_calendar
+
+            return trading_calendar.ordinary_session_end(day, "MCX")
+        except Exception:
+            return dt_time(23, 30)
+
+    @staticmethod
     def _indian_session_status(local_dt: datetime, segment: str) -> str | None:
         """OPEN/CLOSED from the verified calendar, or None when it cannot say.
 
@@ -280,8 +302,14 @@ class TradingSessionManager:
                 return "CLOSED"
 
         elif exchange == Exchange.MCX:
-            # MCX: 09:00 - 23:30 IST
-            if dt_time(9, 0) <= local_time < dt_time(23, 30):
+            # MCX: 09:00 until the close, WHICH IS SEASONAL. 23:30 for most
+            # of the year and 23:55 during the US standard-time months, by
+            # MCX's own published hours and confirmed in Hokage's candle
+            # archive (last evening bar moves 23:15 -> 23:45 on 2 November
+            # 2026). This read 23:30 flat, so from 2 November this function
+            # reported CLOSED for the last 25 minutes of every evening the
+            # exchange was open.
+            if dt_time(9, 0) <= local_time < self._mcx_close(local_dt.date()):
                 return "OPEN"
             else:
                 return "CLOSED"

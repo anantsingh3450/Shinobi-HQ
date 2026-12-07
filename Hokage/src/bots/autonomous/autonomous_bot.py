@@ -1029,17 +1029,25 @@ class AutonomousTradingBot:
                         else:
                             try:
                                 # THE INDEX LEAGUE ONLY, AND IT HAS TO SAY SO.
-                                # This fires at 15:35 and MCX trades until
-                                # 23:30, so an unqualified "No trades today"
-                                # was false on 31 of the 41 days Hokage has
-                                # actually opened a position. The MCX sentence
-                                # is withheld when MCX is shut, because a
-                                # holiday closes one league and not both.
+                                # This fires at 15:35 and MCX trades for hours
+                                # afterwards, so an unqualified "No trades
+                                # today" was false on 31 of the 41 days Hokage
+                                # has actually opened a position. The MCX
+                                # sentence is withheld when MCX is shut,
+                                # because a holiday closes one league and not
+                                # both.
+                                #
+                                # THE CLOSE IS ASKED FOR, NOT ASSERTED. This
+                                # sentence said "until 23:30" as a literal
+                                # when it was written on 2026-12-07, and MCX
+                                # had been running to 23:55 since 2 November.
+                                # A sentence that names a time has to get it
+                                # from whatever owns that time.
                                 still_open = (
-                                    "The MCX commodity league is still trading "
-                                    "until 23:30 tonight — it gets its own "
-                                    "report then. This one covers the index "
-                                    "league only."
+                                    f"The MCX commodity league is still trading "
+                                    f"until {self._mcx_close_label()} tonight "
+                                    f"— it gets its own report then. This one "
+                                    f"covers the index league only."
                                     if not self._segment_shut_today("MCX") else "")
                                 report = self.build_eod_plain_report(
                                     league="Index Dojo",
@@ -3731,6 +3739,25 @@ class AutonomousTradingBot:
         except Exception:
             return None
 
+    def _mcx_close_label(self) -> str:
+        """Tonight's MCX close as "23:55", for a sentence to put in front of
+        the commander. Never a literal, because the MCX close is seasonal --
+        23:30 for most of the year and 23:55 during the US standard-time
+        months, which is a fact this process must look up and not remember.
+        """
+        try:
+            from hokage.memory import trading_calendar
+
+            day = self._now_ist().date()
+            window = trading_calendar.session_window(day, "MCX")
+            end = (window[1] if window
+                   else trading_calendar.ordinary_session_end(day, "MCX"))
+            return end.strftime("%H:%M")
+        except Exception:
+            # The base close. Understating it is the safe direction in a
+            # sentence as much as in a guard.
+            return "23:30"
+
     #: Minutes before the exchange close that each league squares off. These
     #: are not new numbers - they are the gap already implied by the existing
     #: 15:20 (NSE, 15:30 close) and 23:15 (MCX, 23:30 close) constants, named
@@ -3762,6 +3789,27 @@ class AutonomousTradingBot:
         moving the 15:20 square-off out to 15:30 to match would be loosening
         a risk control on the strength of a calendar entry. `min` both fixes
         the MCX case and leaves the NSE constant exactly where it is.
+
+        AND THAT `min` IS WHY THIS FUNCTION NEEDED NO CHANGE on 2026-12-07,
+        when the MCX close was found to be 23:55 rather than 23:30 for the
+        US standard-time months. A truer close can only widen the gap this
+        `min` closes, so correcting the calendar underneath cannot move the
+        square-off later. The 23:15 below is a RISK CONSTANT and stays until
+        the commander says otherwise.
+
+        WHAT IT COSTS, SO THE DECISION IS HIS AND NOT AN OVERSIGHT. From
+        2 November 2026 MCX has traded until 23:55 and Hokage has forced
+        every commodity position flat at 23:15 -- forty minutes before the
+        bell, inside the US-overlap window that is the entire thesis of
+        SessionShift, the only module with a live GOLDM cell. Measured on
+        the evening this was found: GOLDM26DEC129000PE was squared off at
+        23:15:19 for -150 gross and -258 net after peaking +3.0% at 17:33,
+        and the tape it would have been managed against for those forty
+        minutes was never recorded, because the same wrong constant stopped
+        the chain recorder at 23:30. The counterfactual is therefore NOT
+        available, and will not be until the recorder has run past 23:30 for
+        a while. Extending this to 23:40 is a one-line change to `ordinary`
+        below; it is not made here.
         """
         segment = "MCX" if is_mcx else "NSE"
         ordinary = (23, 15) if is_mcx else (15, 20)

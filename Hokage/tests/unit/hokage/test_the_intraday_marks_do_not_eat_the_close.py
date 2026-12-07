@@ -64,6 +64,17 @@ def _at(hour, minute=0):
     return dt.datetime(DAY.year, DAY.month, DAY.day, hour, minute, tzinfo=IST)
 
 
+#: AMENDED 2026-12-07. Three tests below used _at(23, 40) to mean "the
+#: nightly close". DAY is 2026-11-13, which falls inside the MCX
+#: extended-hours window where the commodity session runs to 23:55, so 23:40
+#: is MID-SESSION and a NATURALGAS row stamped then is a mark, not a close.
+#: The nightly task really does fire at 23:40 and really has been landing
+#: before the bell since 2 November; that is the defect, not this file's
+#: subject, so these tests move to a genuinely post-close time and keep
+#: pinning exactly what they pinned.
+AFTER_CLOSE_H, AFTER_CLOSE_M = 23, 56
+
+
 # =================================================== the path is kept
 def test_every_capture_of_the_same_contract_is_kept(archive):
     """FAILURE 1. Three marks of one contract are three rows, because the
@@ -99,7 +110,8 @@ def test_a_close_lands_even_when_an_intraday_mark_holds_the_key(archive):
     archive.remember([_row(price=14.2)], _at(9, 3))      # the broken writer
     assert archive.closing_snapshots() == []
 
-    archive.remember([_row(price=11.0)], _at(23, 40))    # tonight's archive
+    archive.remember([_row(price=11.0)],
+                     _at(AFTER_CLOSE_H, AFTER_CLOSE_M))  # tonight's archive
 
     closes = archive.closing_snapshots()
     assert len(closes) == 1
@@ -109,7 +121,7 @@ def test_a_close_lands_even_when_an_intraday_mark_holds_the_key(archive):
 def test_the_evicted_mark_is_moved_not_deleted(archive):
     """It belonged in the marks table; the eviction puts it there."""
     archive.remember([_row(price=14.2)], _at(9, 3))
-    archive.remember([_row(price=11.0)], _at(23, 40))
+    archive.remember([_row(price=11.0)], _at(AFTER_CLOSE_H, AFTER_CLOSE_M))
 
     moved = archive.marks()
     assert len(moved) == 1
@@ -120,13 +132,38 @@ def test_the_evicted_mark_is_moved_not_deleted(archive):
 def test_a_second_close_never_overwrites_the_first(archive):
     """NOTHING IS EVER OVERWRITTEN is the rule the whole archive rests on.
     Only a PRE-close row may be evicted, and only by a genuine close."""
-    archive.remember([_row(price=11.0)], _at(23, 40))
-    archive.remember([_row(price=99.0)], _at(23, 50))
+    archive.remember([_row(price=11.0)], _at(AFTER_CLOSE_H, AFTER_CLOSE_M))
+    archive.remember([_row(price=99.0)], _at(23, 58))
 
     closes = archive.closing_snapshots()
     assert len(closes) == 1
     assert closes[0]["last_price"] == pytest.approx(11.0)
     assert archive.marks() == []
+
+
+def test_the_2340_nightly_run_is_a_mark_in_the_extended_window(archive):
+    """THE REASON THE THREE TESTS ABOVE MOVED, pinned so it cannot drift back.
+
+    `Hokage Candle Sync` fires at 23:40 and MCX closes at 23:55 from
+    2 November. So the nightly run records a MARK and the day gets no close
+    until that task is re-timed. Nothing is lost - the row is in
+    option_marks - but the close is missing, and a missing close must look
+    missing rather than be faked by a mid-session price.
+    """
+    archive.remember([_row(price=11.0)], _at(23, 40))
+    assert archive.closing_snapshots() == [],         "a mid-session price counted as the day's settle"
+
+    # AND NOTHING IS LOST BY SAYING SO. The row stays in the daily book as a
+    # pre-close row, so a genuine close arriving later still lands and still
+    # evicts it into the marks table where it belonged - which is this
+    # file's whole subject, now exercised through the corrected clock.
+    archive.remember([_row(price=12.5)], _at(AFTER_CLOSE_H, AFTER_CLOSE_M))
+    closes = archive.closing_snapshots()
+    assert len(closes) == 1
+    assert closes[0]["last_price"] == pytest.approx(12.5)
+    moved = archive.marks()
+    assert len(moved) == 1
+    assert moved[0]["last_price"] == pytest.approx(11.0)
 
 
 def test_an_intraday_write_never_evicts_anything(archive):

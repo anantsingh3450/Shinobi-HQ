@@ -24,7 +24,8 @@ too early), and the comment on the second one states the harm exactly:
     today's intraday marks"
 
 The other end of the day does the same thing with TODAY's close.
-`is_after_close` is per-symbol (NIFTY 15:30, MCX 23:30 - they cannot share one
+`is_after_close` is per-symbol (NIFTY 15:30, MCX 23:30 or 23:55 by season -
+they cannot share one
 guard), is covered by test_option_archive_mcx.py, and had exactly one caller:
 `tools/ops/archive_options.py`. The bot never asked it.
 
@@ -54,6 +55,16 @@ IST = dt.timezone(dt.timedelta(hours=5, minutes=30))
 EVENING = dt.datetime(2026, 12, 4, 19, 47, tzinfo=IST)
 #: Both shut.
 LATE = dt.datetime(2026, 12, 4, 23, 45, tzinfo=IST)
+#: 23:56 on the same evening: NOW everything is shut.
+#:
+#: AMENDED 2026-12-07. LATE was used by three tests below to mean "every
+#: market has closed". It does not: 2026-12-04 falls inside the MCX
+#: extended-hours window, where the commodity session runs to 23:55, so at
+#: 23:45 GOLDM and CRUDEOIL are still trading. Those tests were pinning the
+#: 23:30 constant, not the exchange. LATE is deliberately NOT moved, because
+#: "MCX is still live at 23:45" is the recovered behaviour and now has a test
+#: of its own below.
+AFTER_EVERYTHING = dt.datetime(2026, 12, 4, 23, 56, tzinfo=IST)
 #: Both trading.
 MIDDAY = dt.datetime(2026, 12, 4, 11, 0, tzinfo=IST)
 
@@ -120,7 +131,9 @@ def test_a_closed_index_is_not_captured_while_mcx_trades(monkeypatch):
 
 
 def test_after_both_closes_nothing_is_captured(monkeypatch):
-    bot, asked, marked = _runner(monkeypatch, LATE)
+    """AMENDED 2026-12-07: moved from 23:45 to 23:56. At 23:45 on this date
+    the MCX session has ten minutes left -- see AFTER_EVERYTHING."""
+    bot, asked, marked = _runner(monkeypatch, AFTER_EVERYTHING)
     bot._run_option_chain_capture()
 
     assert asked == []
@@ -148,7 +161,7 @@ def test_a_closed_market_does_not_raise_the_alarm(monkeypatch, caplog):
     nightly for right behaviour is how a real one gets ignored - the
     parked-asset noise of 2026-10-13 in a new costume.
     """
-    bot, _asked, _marked = _runner(monkeypatch, LATE)
+    bot, _asked, _marked = _runner(monkeypatch, AFTER_EVERYTHING)
     with caplog.at_level(logging.DEBUG):
         bot._run_option_chain_capture()
 
@@ -164,12 +177,33 @@ def test_the_quiet_line_does_not_blame_the_wrong_edge(monkeypatch, caplog):
     reader looking in the wrong place. There is now a second true cause, so
     the wording has to carry both.
     """
-    bot, _asked, _marked = _runner(monkeypatch, LATE)
+    bot, _asked, _marked = _runner(monkeypatch, AFTER_EVERYTHING)
     with caplog.at_level(logging.INFO):
         bot._run_option_chain_capture()
 
     assert "has opened yet" not in caplog.text
     assert "outside its session" in caplog.text
+
+
+def test_mcx_is_still_recorded_at_2345_in_the_extended_window(monkeypatch):
+    """THE TWENTY-FIVE MINUTES THAT WERE BEING THROWN AWAY.
+
+    MCX runs to 23:55 from 2 November to the March reversion, and this
+    recorder stopped asking at 23:30 because that was the constant. So the
+    last 25 minutes of every commodity evening -- the end of the US overlap,
+    which is the entire thesis of SessionShift -- went unrecorded, and the
+    counterfactual for a position squared off at 23:15 cannot be built from
+    tape that was never kept.
+
+    The index pair must stay excluded at the same moment: the fix recovers
+    the live league, it does not reopen the shut one.
+    """
+    bot, asked, marked = _runner(monkeypatch, LATE)
+    bot._run_option_chain_capture()
+
+    assert set(asked) == {"GOLDM", "CRUDEOIL"}
+    assert "NIFTY" not in asked and "SENSEX" not in asked
+    assert len(marked) == 2
 
 
 # ================================================== the guard itself, per symbol
