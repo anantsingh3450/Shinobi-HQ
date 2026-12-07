@@ -100,6 +100,23 @@ def first_reason(raw: str | None) -> str:
     return text[:110]
 
 
+#: Any run of digits, with or without a decimal point or a colon.
+_NUMBERS = re.compile(r"\d+(?:[.:]\d+)*")
+
+
+def blocker_key(reason: str) -> str:
+    """What the blocker IS, with the measurements taken out.
+
+    The reasons carry live numbers - "Volume ratio 0.330x < required 0.500x",
+    "(clock 10:45)" - so comparing whole sentences makes every scan a change
+    and the watch floods, which is its own kind of blindness: a stream nobody
+    can read, and one the monitor shuts off for volume. The identity of the
+    gate is what changes rarely and matters: THIN_TAPE for two hours is one
+    fact, THIN_TAPE becoming something else is news.
+    """
+    return _NUMBERS.sub("#", reason)
+
+
 def latest_reasons(conn: sqlite3.Connection) -> dict[str, tuple[str, str]]:
     """Per asset: (timestamp, leading reason) from the newest journal row."""
     rows = conn.execute(
@@ -227,7 +244,8 @@ def main() -> int:
                 now_reasons = latest_reasons(conn)
                 for asset, (stamp, reason) in now_reasons.items():
                     before = reasons.get(asset, ("", ""))[1]
-                    if reason != before:
+                    # Compared on identity, reported with the live numbers.
+                    if blocker_key(reason) != blocker_key(before):
                         verb = "blocked by" if before else "first seen"
                         say(f"{asset}: {verb} {reason}")
                         spoke = True

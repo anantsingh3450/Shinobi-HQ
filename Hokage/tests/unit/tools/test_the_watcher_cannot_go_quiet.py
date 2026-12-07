@@ -138,6 +138,54 @@ def test_a_repeated_blocker_is_not_repeated(brain, monkeypatch, capsys):
     assert out.count("THIN_TAPE") == 1
 
 
+def test_the_same_gate_with_moving_numbers_is_not_a_change(brain, monkeypatch,
+                                                           capsys):
+    """THIN_TAPE at 0.330x then 0.255x is one fact, reported once.
+
+    The reasons carry live measurements and a clock, so comparing whole
+    sentences would make every twelve-minute scan a "change" - roughly
+    fifteen lines an hour saying nothing, which is the volume the monitor
+    shuts a watch off for. A flooded stream is as blind as a silent one.
+    """
+    _journal(brain, "NIFTY", THIN, 1)
+    moved = THIN.replace("0.330x", "0.255x")
+    assert moved != THIN
+    out = _run(monkeypatch, capsys, passes=2,
+               between=[lambda: _journal(brain, "NIFTY", moved, 2)])
+    assert out.count("THIN_TAPE") == 1, "the same gate was reported twice"
+
+
+def test_the_clock_moving_in_a_reason_is_not_a_change(brain, monkeypatch,
+                                                      capsys):
+    """GOLDM's reason prints the wall clock, so it differs on every scan."""
+    _journal(brain, "GOLDM", WINDOW, 1)
+    later = WINDOW.replace("clock 10:45", "clock 11:00")
+    assert later != WINDOW
+    out = _run(monkeypatch, capsys, passes=2,
+               between=[lambda: _journal(brain, "GOLDM", later, 2)])
+    assert out.count("US-overlap window") == 1
+
+
+def test_the_known_blind_spot_of_the_identity_key_is_stated():
+    """A change that is ONLY a number is invisible to this watch.
+
+    Pinned deliberately rather than discovered later: if a required
+    threshold moved from 0.500x to 0.400x and nothing else changed, the key
+    is identical and no line is emitted. That is the price of not flooding,
+    and it is cheap here because a threshold only moves when someone changes
+    the code or restarts him - both of which this watch reports by other
+    means. Written down so the next reader judges the trade rather than
+    trusting it.
+    """
+    before = "VolumeEngine: THIN_TAPE: ratio 0.330x < required 0.500x"
+    after = "VolumeEngine: THIN_TAPE: ratio 0.330x < required 0.400x"
+    assert sw.blocker_key(before) == sw.blocker_key(after)
+
+    # But the GATE changing is never invisible, which is the point.
+    other = "EntrySignal: SessionShift: outside the 17:00-18:30 IST window"
+    assert sw.blocker_key(before) != sw.blocker_key(other)
+
+
 def test_a_changed_blocker_is_reported(brain, monkeypatch, capsys):
     """And this is the whole point of being quiet about the repeats."""
     _journal(brain, "NIFTY", THIN, 1)
