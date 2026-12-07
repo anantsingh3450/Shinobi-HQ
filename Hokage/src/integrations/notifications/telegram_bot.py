@@ -994,7 +994,7 @@ class TelegramBotUplink:
 
     @staticmethod
     def _instrument_line(symbol: str) -> str:
-        """`SILVERM26AUG237000CE` -> `Silver Mini · 2,37,000 CALL · 26 Aug expiry`.
+        """`SILVERM26AUG237000CE` -> `Silver Mini · 2,37,000 CALL · Aug 2026 expiry`.
 
         A live alert once read "SILVERM26AUG237000CE / CMP: 4638.00". SILVERM is
         Silver MINI and nothing said so; the strike and expiry were welded into

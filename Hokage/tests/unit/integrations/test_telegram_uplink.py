@@ -218,5 +218,11 @@ class TestMarkdownEscaping:
         # 2026-08-16: the alert now NAMES the instrument instead of printing the
         # raw tradingsymbol, and the raw symbol moves to a code span at the end
         # so it stays copy-pasteable into Kite. Escaping is unaffected.
-        assert "Crude Oil · 7,750 CALL · 26 Jul expiry" in body
+        # AMENDED 2026-12-07. This line read "26 Jul expiry". CRUDEOIL26JUL
+        # 7750CE is a JULY 2026 contract - the 26 is the year, as the
+        # project's own notes record - and the parser was printing it in the
+        # slot the weekly form uses for a real day. A monthly symbol carries
+        # no day, so it now names the month and the year and nothing more.
+        assert "Crude Oil · 7,750 CALL · Jul 2026 expiry" in body
+        assert "26 Jul" not in body, "the 26 is the year, not the day"
         assert "`CRUDEOIL26JUL7750CE`" in body

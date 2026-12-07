@@ -206,11 +206,16 @@ def _learner_entry(c: TradeContext) -> list[str]:
             f"Hokage bought a {inst.direction_word} option on {name}."
         )
         lines.append(_WHAT_IS_AN_OPTION.get(inst.option_type, ""))
+        # "on" only when the symbol actually carried a date. A monthly
+        # symbol names a month, and "expires on Dec 2026" would be the same
+        # false precision that had this sentence promising 26 Dec for a
+        # contract that expires on the 29th.
+        when = ("on " if inst.expiry_is_exact else "in ") + inst.expiry_text
         lines.append(
             f"This particular one is priced around the {rupees(inst.strike)} "
-            f"level (the 'strike') and expires on {inst.expiry_text} — after "
-            f"that date it is worthless, so this is a bet on the next few "
-            f"hours or days, not a long-term investment."
+            f"level (the 'strike') and expires {when} — after that it is "
+            f"worthless, so this is a bet on the next few hours or days, not "
+            f"a long-term investment."
         )
     else:
         lines.append(f"Hokage bought an option on {name}.")

@@ -2,7 +2,7 @@
 
 Three problems, the third dangerous:
   1. SILVERM is Silver MINI and nothing said so.
-  2. The strike (2,37,000) and expiry (26 Aug) were welded into one token.
+  2. The strike (2,37,000) and expiry (Aug 2026) were welded into one token.
   3. 4,638 is the option PREMIUM. Silver itself was near 2,37,000, so the
      alert invited reading 4,638 as the price of silver.
 
@@ -19,14 +19,18 @@ from shared.instrument import DISPLAY_NAMES, parse, rupees, underlying_of
 @pytest.mark.parametrize(
     "symbol,name,strike,kind,expiry",
     [
-        ("SILVERM26AUG237000CE", "Silver Mini", 237000, "CALL", "26 Aug"),
-        ("GOLDM26AUG153500CE", "Gold Mini", 153500, "CALL", "26 Aug"),
-        ("NATURALGAS26AUG265CE", "Natural Gas", 265, "CALL", "26 Aug"),
-        ("CRUDEOIL26AUG7200PE", "Crude Oil", 7200, "PUT", "26 Aug"),
-        ("BANKNIFTY26AUG57000PE", "Bank Nifty", 57000, "PUT", "26 Aug"),
+        ("SILVERM26AUG237000CE", "Silver Mini", 237000, "CALL", "Aug 2026"),
+        ("GOLDM26AUG153500CE", "Gold Mini", 153500, "CALL", "Aug 2026"),
+        ("NATURALGAS26AUG265CE", "Natural Gas", 265, "CALL", "Aug 2026"),
+        ("CRUDEOIL26AUG7200PE", "Crude Oil", 7200, "PUT", "Aug 2026"),
+        ("BANKNIFTY26AUG57000PE", "Bank Nifty", 57000, "PUT", "Aug 2026"),
     ],
 )
 def test_monthly_contracts(symbol, name, strike, kind, expiry):
+    """AMENDED 2026-12-07. These five lines read "26 Aug", which is this
+    file's own docstring misreading a YEAR as a day and then pinning it.
+    A monthly symbol carries no day-of-month at all - see
+    test_a_monthly_symbol_has_no_day_to_print.py."""
     inst = parse(symbol)
     assert inst.parsed
     assert inst.display_name == name
@@ -38,10 +42,10 @@ def test_monthly_contracts(symbol, name, strike, kind, expiry):
 @pytest.mark.parametrize(
     "symbol,name,strike,kind,expiry",
     [
-        ("NIFTY2672124100PE", "Nifty 50", 24100, "PUT", "21 Jul"),
-        ("NIFTY2680424300CE", "Nifty 50", 24300, "CALL", "4 Aug"),
-        ("SENSEX2672378000CE", "Sensex", 78000, "CALL", "23 Jul"),
-        ("SENSEX2681378300PE", "Sensex", 78300, "PUT", "13 Aug"),
+        ("NIFTY2672124100PE", "Nifty 50", 24100, "PUT", "21 Jul 2026"),
+        ("NIFTY2680424300CE", "Nifty 50", 24300, "CALL", "4 Aug 2026"),
+        ("SENSEX2672378000CE", "Sensex", 78000, "CALL", "23 Jul 2026"),
+        ("SENSEX2681378300PE", "Sensex", 78300, "PUT", "13 Aug 2026"),
     ],
 )
 def test_nse_weekly_contracts(symbol, name, strike, kind, expiry):
@@ -58,9 +62,9 @@ def test_nse_weekly_contracts(symbol, name, strike, kind, expiry):
 def test_october_november_december_weeklies_are_letters_not_digits():
     """Kite writes months 1-9 as digits but Oct/Nov/Dec as O/N/D. A parser that
     assumes a digit silently fails for a quarter of every year."""
-    assert parse("NIFTY26O1424500CE").expiry_text == "14 Oct"
-    assert parse("NIFTY26N1124500CE").expiry_text == "11 Nov"
-    assert parse("NIFTY26D0224500CE").expiry_text == "2 Dec"
+    assert parse("NIFTY26O1424500CE").expiry_text == "14 Oct 2026"
+    assert parse("NIFTY26N1124500CE").expiry_text == "11 Nov 2026"
+    assert parse("NIFTY26D0224500CE").expiry_text == "2 Dec 2026"
 
 
 def test_the_mini_contracts_are_named_as_mini():
@@ -100,5 +104,5 @@ def test_the_headline_separates_every_field_that_used_to_be_welded_together():
     assert "Silver Mini" in head
     assert "2,37,000" in head
     assert "CALL" in head
-    assert "26 Aug" in head
+    assert "Aug 2026" in head
     assert "SILVERM26AUG237000CE" not in head

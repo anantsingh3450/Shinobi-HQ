@@ -39,7 +39,10 @@ def test_exit_alert_names_the_strategy_and_the_money():
     # 2026-08-16: money now carries a currency symbol, with the SIGN OUTSIDE it
     # ("-₹1,301.00", not "₹-1,301.00"). The loss must still be unmistakable.
     assert "-₹1,301.00" in body
-    assert "Sensex · 78,300 PUT · 13 Aug expiry" in body
+    # The weekly form really does carry a day, and now prints the year with
+    # it: "13 Aug" left the year to be inferred in exactly the field where a
+    # monthly's year had been mistaken for a day.
+    assert "Sensex · 78,300 PUT · 13 Aug 2026 expiry" in body
 
 
 def test_alerts_still_work_without_attribution():

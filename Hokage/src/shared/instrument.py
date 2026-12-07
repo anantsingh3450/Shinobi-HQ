@@ -21,6 +21,23 @@ THE TWO REAL FORMATS, taken from every symbol Hokage has actually traded:
   MONTHLY  root + YY + MMM + strike + CE/PE
            SILVERM26AUG237000CE   BANKNIFTY26AUG57000PE   CRUDEOIL26AUG7200PE
 
+           THE YY IS A YEAR AND THE SYMBOL CARRIES NO DAY. "26AUG" is August
+           2026. This module originally rendered it "26 Aug" - the same shape
+           the weekly branch below uses for a real day-of-month - so every
+           monthly contract claimed to expire on the 26th for the whole of
+           2026, and a Dec-2026 monthly printed the identical string to a
+           26-Dec-2026 weekly. Measured 2026-12-07: 414 of the 429 rows in
+           `positions` are monthly symbols, 122 of them real trades. The
+           trade open at the time expires 2026-12-29 and its entry alert said
+           "26 Dec expiry", while the learner paragraph said "expires on 26
+           Dec - after that date it is worthless", three days early.
+
+           A monthly therefore renders month and year and no day at all, and
+           the weekly renders its day WITH the year, so neither form can be
+           read as the other. Deriving the actual last trading day is not
+           done here: it needs the exchange holiday calendar, which covers
+           2026 only, and a guessed date is worse than an honest month.
+
   WEEKLY   root + YY + M + DD + strike + CE/PE      (NSE/BSE index)
            NIFTY2672124100PE  -> 21 Jul 2026
            SENSEX2681378300PE -> 13 Aug 2026
@@ -94,7 +111,11 @@ class Instrument:
     display_name: str = ""
     strike: float = 0.0
     option_type: str = ""      # CE / PE
-    expiry_text: str = ""      # "26 Aug" / "21 Jul"
+    expiry_text: str = ""      # "Aug 2026" / "21 Jul 2026"
+    #: True only when the symbol carried a day-of-month. A monthly does
+    #: not, so a caller writing a sentence says "expires IN Aug 2026"
+    #: rather than inventing an "on".
+    expiry_is_exact: bool = False
 
     @property
     def direction_word(self) -> str:
@@ -124,7 +145,11 @@ def parse(tradingsymbol: str) -> Instrument:
             display_name=DISPLAY_NAMES.get(root, root.title()),
             strike=float(monthly.group("strike")),
             option_type=monthly.group("opt"),
-            expiry_text=f"{monthly.group('yy')} {monthly.group('mon').title()}",
+            # Month and year. `yy` is the YEAR; printing it as a day is the
+            # defect this field's comment records.
+            expiry_text=(f"{monthly.group('mon').title()} "
+                         f"{2000 + int(monthly.group('yy'))}"),
+            expiry_is_exact=False,
         )
 
     weekly = _WEEKLY_RE.match(symbol)
@@ -138,7 +163,9 @@ def parse(tradingsymbol: str) -> Instrument:
                 display_name=DISPLAY_NAMES.get(root, root.title()),
                 strike=float(weekly.group("strike")),
                 option_type=weekly.group("opt"),
-                expiry_text=f"{day} {_MONTHS[month - 1].title()}",
+                expiry_text=(f"{day} {_MONTHS[month - 1].title()} "
+                             f"{2000 + int(weekly.group('yy'))}"),
+                expiry_is_exact=True,
             )
 
     return Instrument(raw=tradingsymbol)
