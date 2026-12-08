@@ -69,6 +69,32 @@ def _stub(when: datetime, error: Exception = DEAD_TOKEN) -> SimpleNamespace:
     bot._diagnose_feed_failure = lambda reason: Bot._diagnose_feed_failure(bot, reason)
     bot._record_feed_probe = lambda ok, reason: Bot._record_feed_probe(bot, ok, reason)
     bot._nothing_trades_today = lambda: Bot._nothing_trades_today(bot)
+    # The blind alarm's window logic, bound real for the same reason as the
+    # three above (2026-12-09). Until that date the alarm was latched to the
+    # IST date, so the 04:30 token death - which Kite performs every single
+    # day - spent the day's only sentence while the commander was asleep;
+    # measured at 71.3 hours of market-open blindness across 28 days. A stub
+    # here would let that latch come back without a test noticing.
+    #
+    # `_blind_alert_phase` asks `orchestrator.session_manager`, which this
+    # namespace does not have, so it takes its own "unknown is not shut"
+    # branch and answers "open". That is deliberate: every alarm below is
+    # therefore tested on the loudest path, and the quiet paths are asserted
+    # explicitly in test_the_blind_alarm_speaks_again_at_the_open.py.
+    bot._BLIND_ALARM_EXCHANGES = Bot._BLIND_ALARM_EXCHANGES
+    bot._BLIND_REASSERT_EVERY = Bot._BLIND_REASSERT_EVERY
+    bot._BLIND_REASSERTS_WHILE_OPEN = Bot._BLIND_REASSERTS_WHILE_OPEN
+    bot._BLIND_ALERTS_PER_DAY = Bot._BLIND_ALERTS_PER_DAY
+    bot._BLIND_PHASE_NOTE = Bot._BLIND_PHASE_NOTE
+    bot._last_feed_alert_phase = None
+    bot._last_feed_alert_at = None
+    bot._feed_alert_reasserts = 0
+    bot._feed_alerts_today = 0
+    bot._feed_alerts_today_date = None
+    bot._blind_alert_phase = lambda now_utc=None: Bot._blind_alert_phase(bot, now_utc)
+    bot._blind_alarm_due = lambda today, phase, now_ist=None: Bot._blind_alarm_due(bot, today, phase, now_ist)
+    bot._note_blind_alarm_sent = lambda today, phase, now_ist=None: Bot._note_blind_alarm_sent(bot, today, phase, now_ist)
+    bot._clear_blind_alarm = lambda: Bot._clear_blind_alarm(bot)
     return bot
 
 

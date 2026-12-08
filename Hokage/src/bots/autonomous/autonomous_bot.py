@@ -4403,8 +4403,158 @@ class AutonomousTradingBot:
         except Exception as exc:
             return f"calendar unreadable ({exc})"
 
+    #: The leagues whose clock decides whether being blind is costing anything
+    #: right now. Asked of the session manager rather than restated here: the
+    #: ordinary 09:15-15:30 and the MCX 09:00-close live there, and a second
+    #: copy of an opening bell is the defect that made the square-off wrong for
+    #: a week (2026-12-09).
+    _BLIND_ALARM_EXCHANGES = (Exchange.NSE, Exchange.BSE, Exchange.MCX)
+
+    #: How long before the alarm may say it again while a market is open.
+    _BLIND_REASSERT_EVERY = timedelta(hours=1)
+
+    #: The ceiling on the whole day, whatever happens. The window rule below
+    #: has no budget of its own - a new window is always worth a sentence - so
+    #: a session manager answering intermittently could walk shut/open/shut
+    #: and alert on every step. This is the backstop for that, and it
+    #: deliberately SURVIVES a recovery: a feed that breaks and heals in a
+    #: loop must not refill its own budget each time round.
+    _BLIND_ALERTS_PER_DAY = 8
+
+    #: And how many times, after the first. Bounded on purpose: the reason the
+    #: calendar check exists is that an alarm which cries on days nothing
+    #: trades is how the real one gets ignored, and an alarm he has already
+    #: ignored four times is noise by the fifth.
+    _BLIND_REASSERTS_WHILE_OPEN = 3
+
+    #: What is actually at stake, which is the whole difference between the
+    #: 04:30 message and the 09:00 one. Three identical alerts read as a stuck
+    #: loop; these read as a clock running down.
+    _BLIND_PHASE_NOTE = {
+        "shut": ("No market is open yet — log in before the bell and nothing "
+                 "is lost."),
+        "pre_open": "The market opens in minutes. Log in now.",
+        "open": ("THE MARKET IS OPEN AND HOKAGE IS BLIND — every minute here "
+                 "is a scan that will never happen."),
+    }
+
+    def _blind_alert_phase(self, now_utc=None) -> str:
+        """Whether being blind right now costs a session, a bell, or nothing.
+
+        "open" when any league Hokage trades is open, "pre_open" when one is in
+        its pre-open window, "shut" otherwise.
+
+        UNKNOWN IS NOT SHUT. A session manager that cannot answer returns
+        "open", because this value only ever decides whether an alarm may
+        speak and the expensive mistake is silence. Same rule as
+        `_nothing_trades_today`, for the same reason.
+        """
+        if now_utc is None:
+            now_utc = datetime.now(timezone.utc)
+        statuses = set()
+        for exchange in self._BLIND_ALARM_EXCHANGES:
+            try:
+                statuses.add(self.orchestrator.session_manager
+                             .get_exchange_status(exchange, now_utc))
+            except Exception:
+                return "open"
+        if "OPEN" in statuses:
+            return "open"
+        if "PRE_OPEN" in statuses:
+            return "pre_open"
+        return "shut"
+
+    def _blind_alarm_due(self, today: str, phase: str, now_ist=None) -> bool:
+        """Whether the BLIND alarm has anything new to say right now.
+
+        ONE ALERT A DAY WAS THE DEFECT, AND IT WAS MEASURED. Kite invalidates
+        the overnight token at 04:30 IST every single day - 12-01, 12-02,
+        12-04, 12-05, 12-08 and 12-09 all died at 04:30:xx, because 04:30 IST
+        is 23:00 UTC. The alarm fired at 04:30, set `_last_feed_alert_date` to
+        today, and by that act made itself mute for the rest of the day: not
+        at 09:00 when MCX opens, not at 09:15 when the indices do, not at
+        10:00 with scans already lost. The commander was asleep for the only
+        sentence Hokage was allowed to say.
+
+        Measured from the self-heal's own retry streak across every log on
+        disk - that loop re-reads `.env` once a minute and runs only while the
+        session is refused, so its minutes are a lower bound on blindness:
+
+            41 days with an auth outage, 28 of them losing market-open time
+            4,280 minutes (71.3 h) blind WHILE A MARKET WAS OPEN
+            worst single day 2026-12-02: 890 minutes, the whole session
+            2026-12-08: 81 minutes, and he logged in at 10:21
+
+        `line_drop_cost.py` could not have found this: it counts transport
+        drops and excludes auth on purpose, so the largest single source of
+        lost market time in the record sat outside the only tool that measures
+        lost market time.
+
+        THE LATCH IS NOW PER WINDOW HE CAN ACT IN, not per date. A new phase
+        is always worth a sentence, because what he can still save changed.
+        Inside "open" it may also repeat, hourly and at most
+        `_BLIND_REASSERTS_WHILE_OPEN` times, because there the loss is
+        accruing rather than merely pending - and a bound is what keeps this
+        from becoming the every-60-seconds alarm nobody reads.
+        """
+        if (getattr(self, "_feed_alerts_today_date", None) == today
+                and getattr(self, "_feed_alerts_today", 0)
+                >= self._BLIND_ALERTS_PER_DAY):
+            return False
+        if getattr(self, "_last_feed_alert_date", None) != today:
+            return True
+        if getattr(self, "_last_feed_alert_phase", None) != phase:
+            return True
+        if phase != "open":
+            return False
+        if (getattr(self, "_feed_alert_reasserts", 0)
+                >= self._BLIND_REASSERTS_WHILE_OPEN):
+            return False
+        said_at = getattr(self, "_last_feed_alert_at", None)
+        if said_at is None:
+            return True
+        if now_ist is None:
+            now_ist = self._now_ist()
+        return (now_ist - said_at) >= self._BLIND_REASSERT_EVERY
+
+    def _note_blind_alarm_sent(self, today: str, phase: str, now_ist=None) -> None:
+        """Record that the alarm spoke, so the next one is a decision not a
+        repeat. The re-assert count resets whenever the window changes, so
+        three in the morning do not spend the evening's budget."""
+        if now_ist is None:
+            now_ist = self._now_ist()
+        same_window = (getattr(self, "_last_feed_alert_date", None) == today
+                       and getattr(self, "_last_feed_alert_phase", None) == phase)
+        self._feed_alert_reasserts = (
+            getattr(self, "_feed_alert_reasserts", 0) + 1 if same_window else 0)
+        self._last_feed_alert_date = today
+        self._last_feed_alert_phase = phase
+        self._last_feed_alert_at = now_ist
+        if getattr(self, "_feed_alerts_today_date", None) != today:
+            self._feed_alerts_today_date = today
+            self._feed_alerts_today = 0
+        self._feed_alerts_today = getattr(self, "_feed_alerts_today", 0) + 1
+
+    def _clear_blind_alarm(self) -> None:
+        """Re-arm the alarm after a quote comes back, so a later outage the
+        same day is announced from scratch. Clears the window and the
+        re-assert budget with the date - leaving either behind would mute the
+        afternoon because the morning had already spent it.
+
+        The DAILY ceiling is not cleared here, on purpose. It is the backstop
+        against a feed that breaks and heals in a loop, and a backstop that
+        resets on every heal is not one."""
+        self._last_feed_alert_date = None
+        self._last_feed_alert_phase = None
+        self._last_feed_alert_at = None
+        self._feed_alert_reasserts = 0
+
     def _check_data_feed_session(self) -> None:
-        """Probe the Kite market-data feed and alert once per IST date if blind.
+        """Probe the Kite market-data feed and alert when blind.
+
+        NOT once per IST date - that was the defect, and `_blind_alarm_due`
+        carries the measurement. Once per window the commander can still act
+        in, plus a bounded hourly re-assert while a market is actually open.
 
         Runs in EVERY execution mode. Paper trading is real data with fake money,
         so a dead feed is a dead system regardless of where the orders go. Alert
@@ -4454,7 +4604,7 @@ class AutonomousTradingBot:
                         self._consecutive_network_failures,
                     )
                     self._consecutive_network_failures = 0
-                    self._last_feed_alert_date = None
+                    self._clear_blind_alarm()
                     if self.telegram_bot and getattr(self, "_feed_outage_announced", False):
                         self.telegram_bot.send_message(
                             "✅ *HOKAGE CAN SEE AGAIN*\n"
@@ -4476,7 +4626,7 @@ class AutonomousTradingBot:
             # before saying a word: a feed that heals itself needs no alarm.
             if kind == "unknown" and self._try_broker_reconnect():
                 logger.info("Market data feed recovered by re-authenticating the broker session.")
-                self._last_feed_alert_date = None
+                self._clear_blind_alarm()
                 if self.telegram_bot and getattr(self, "_feed_outage_announced", False):
                     self.telegram_bot.send_message(
                         "✅ *HOKAGE CAN SEE AGAIN*\n"
@@ -4503,9 +4653,11 @@ class AutonomousTradingBot:
                     self._last_feed_quiet_date = today
                 return
 
-            if getattr(self, "_last_feed_alert_date", None) == today:
+            phase = self._blind_alert_phase()
+            if not self._blind_alarm_due(today, phase):
                 return
-            logger.critical(f"Market data feed is DOWN ({kind}): {reason}")
+            logger.critical(
+                f"Market data feed is DOWN ({kind}, {phase}): {reason}")
             if self.telegram_bot:
                 # Kite's own auth error is "Incorrect `api_key` or
                 # `access_token`." — backticks and underscores that would make
@@ -4532,19 +4684,25 @@ class AutonomousTradingBot:
                         "Your Zerodha login is still valid, so this is not a token problem.\n"
                         "No scans or entries until it recovers."
                     )
+                # WHAT IS AT STAKE RIGHT NOW, which is the whole reason this
+                # may speak more than once. Without it the 09:00 re-assert is
+                # a verbatim copy of the 04:30 one and reads as a stuck loop.
+                note = self._BLIND_PHASE_NOTE.get(phase)
+                if note:
+                    body = f"{body}\n{note}"
                 # Only burn the day's alert once it has actually landed — the
                 # same mark-before-send trap that swallowed the login prompt.
                 if self.telegram_bot.send_message(body):
-                    self._last_feed_alert_date = today
+                    self._note_blind_alarm_sent(today, phase)
                     # Remember we told him it broke, so recovery is worth
                     # announcing. Without this the "can see again" message
                     # would fire after outages he was never told about.
                     self._feed_outage_announced = True
             else:
-                self._last_feed_alert_date = today
+                self._note_blind_alarm_sent(today, phase)
             return
         # Feed answered: clear the latch so a later outage alerts again today.
-        self._last_feed_alert_date = None
+        self._clear_blind_alarm()
         self._feed_outage_announced = False
         # A heartbeat that can ONLY be published by a quote that actually came
         # back. The watchdog treats this as evidence the system can see; unlike

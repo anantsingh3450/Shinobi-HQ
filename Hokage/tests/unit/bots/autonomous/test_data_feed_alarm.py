@@ -65,6 +65,32 @@ def _stub(price_error: Exception | None = None, send_ok: bool = True) -> SimpleN
     # normal session, so the alarm below must still fire.
     bot._last_feed_quiet_date = None
     bot._nothing_trades_today = lambda: AutonomousTradingBot._nothing_trades_today(bot)
+    # The blind alarm's window logic, bound real for the same reason as the
+    # three above (2026-12-09). Until that date the alarm was latched to the
+    # IST date, so the 04:30 token death - which Kite performs every single
+    # day - spent the day's only sentence while the commander was asleep;
+    # measured at 71.3 hours of market-open blindness across 28 days. A stub
+    # here would let that latch come back without a test noticing.
+    #
+    # `_blind_alert_phase` asks `orchestrator.session_manager`, which this
+    # namespace does not have, so it takes its own "unknown is not shut"
+    # branch and answers "open". That is deliberate: every alarm below is
+    # therefore tested on the loudest path, and the quiet paths are asserted
+    # explicitly in test_the_blind_alarm_speaks_again_at_the_open.py.
+    bot._BLIND_ALARM_EXCHANGES = AutonomousTradingBot._BLIND_ALARM_EXCHANGES
+    bot._BLIND_REASSERT_EVERY = AutonomousTradingBot._BLIND_REASSERT_EVERY
+    bot._BLIND_REASSERTS_WHILE_OPEN = AutonomousTradingBot._BLIND_REASSERTS_WHILE_OPEN
+    bot._BLIND_ALERTS_PER_DAY = AutonomousTradingBot._BLIND_ALERTS_PER_DAY
+    bot._BLIND_PHASE_NOTE = AutonomousTradingBot._BLIND_PHASE_NOTE
+    bot._last_feed_alert_phase = None
+    bot._last_feed_alert_at = None
+    bot._feed_alert_reasserts = 0
+    bot._feed_alerts_today = 0
+    bot._feed_alerts_today_date = None
+    bot._blind_alert_phase = lambda now_utc=None: AutonomousTradingBot._blind_alert_phase(bot, now_utc)
+    bot._blind_alarm_due = lambda today, phase, now_ist=None: AutonomousTradingBot._blind_alarm_due(bot, today, phase, now_ist)
+    bot._note_blind_alarm_sent = lambda today, phase, now_ist=None: AutonomousTradingBot._note_blind_alarm_sent(bot, today, phase, now_ist)
+    bot._clear_blind_alarm = lambda: AutonomousTradingBot._clear_blind_alarm(bot)
     return bot
 
 
@@ -146,8 +172,15 @@ def test_classifier_reads_plain_message_without_calling_kite():
     assert AutonomousTradingBot._diagnose_feed_failure(bot, "Max retries exceeded") == "network"
 
 
-def test_alert_fires_once_per_day_not_once_per_minute():
-    """The probe runs every 60s loop iteration; it must not spam."""
+def test_alert_fires_once_per_window_not_once_per_minute():
+    """The probe runs every 60s loop iteration; it must not spam.
+
+    Renamed from "once per day" on 2026-12-09, because once per day is no
+    longer the rule and a test name is a claim. The alarm may now speak again
+    when the window the commander can act in changes, and hourly while a
+    market is open - see test_the_blind_alarm_speaks_again_at_the_open.py.
+    Five probes at ONE instant, in ONE window, must still be one message.
+    """
     bot = _stub(price_error=Exception("Incorrect `api_key` or `access_token`."))
     for _ in range(5):
         _PROBE(bot)
