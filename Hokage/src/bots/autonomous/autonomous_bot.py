@@ -5368,6 +5368,29 @@ class AutonomousTradingBot:
     #: than the 2.69% that ended the best trade of 2026-08-06.
     _OPTION_TRAIL_LOCK_FRACTION = 0.10
 
+    #: The minimum profit a floored position keeps. ZERO IS NOT A FLOOR.
+    #:
+    #: Until 2026-12-08 the protective level was `max(peak x 0.90, entry)` -
+    #: so between peak +5% and peak +11.1% it sat EXACTLY at entry, and a
+    #: winner that round-tripped realised zero minus charges. At 87 of charges
+    #: per trade that is a guaranteed small loss, which is what "in profit
+    #: must not become a loss" was supposed to prevent.
+    #:
+    #: Every one of the ten measured giveback positions lands in that band or
+    #: below the old +5% arm:
+    #:     peaked +4.53%, +4.93%  -> never armed, no floor at all
+    #:     peaked +5.02% .. +9.38% -> armed, floor at entry, exited -0.16%
+    #:                                to -8.02%
+    #: The mechanism accounts for all ten, which is why the fix is the floor
+    #: and not the entry.
+    #:
+    #: 1% clears the measured 87 mean charge on every lot Hokage can afford
+    #: (the smallest, a 1,250-unit NATURALGAS lot near 14, is ~175 per 1%).
+    #: The trailing rung still takes over above peak +12.2%, where
+    #: peak x 0.90 rises past entry x 1.01 - so this only ever raises the
+    #: FLOOR OF the ladder and never caps a runner.
+    _OPTION_PROFIT_FLOOR_PCT = 0.01
+
     #: How much profit must exist before the trail engages at all.
     #:
     #: THE TRAIL WAS INERT. Measured 2026-08-24 over 107 distinct trades with
@@ -5407,7 +5430,43 @@ class AutonomousTradingBot:
     #:
     #: TARGET_HIT trades are immune either way - they exit AT their peak (100%
     #: capture, n=20), so no trail can cut them short.
-    _OPTION_TRAIL_ARM_PCT = 0.05
+    #:
+    #: LOWERED 5% -> 2% ON 2026-12-08, COMMANDER-APPROVED, AND IT IS THE
+    #: PARAGRAPH ABOVE THAT MADE IT POSSIBLE. That paragraph refused the
+    #: sweep's optimum for a stated reason: "the sweep is blind to opportunity
+    #: cost: it cannot see a winner that dipped through an early floor and
+    #: would have recovered, because MFE records the peak and not the path."
+    #: That was correct in August. `premium_path.position_marks` now holds the
+    #: PATH - per-minute premium for every open position, 2,364 marks over 45
+    #: days - so the objection is answerable instead of merely true.
+    #:
+    #: MEASURED over 32 positions with a recorded path, matched to the ledger
+    #: for size and charges, forward-walking with no lookahead:
+    #:
+    #:     actual net over the 32                    -6,172
+    #:     positions that peaked >= +4% and exited <= 0   10
+    #:       what they were worth at their peaks     +16,500
+    #:       what they actually realised, net        -12,284
+    #:
+    #:     arm +2% floor +1%   fired 13/32   delta  +11,555
+    #:       train n=15 +5,537   HOLD-OUT n=17 +6,018
+    #:     arm +3% floor +1.5% fired 13/32   delta   +7,850
+    #:       train n=15 +6,135   HOLD-OUT n=17 +1,715   <- collapses, rejected
+    #:
+    #: +2%/+1% was chosen because its OUT-OF-SAMPLE delta is larger than its
+    #: in-sample one, and because the single biggest contributor (+6,070,
+    #: 2026-11-02) sits in the train half - the hold-out earns its +6,018
+    #: without it, on 8 fires that all helped.
+    #:
+    #: WHAT IT COSTS, because a floor that only ever helps is a floor measured
+    #: wrong: of the 13 fires, 12 helped (+14,180) and 1 hurt - a NATURALGAS
+    #: call that dipped through the early floor and recovered to +10.07%,
+    #: costing -2,625. That is precisely the shake-out the August paragraph
+    #: predicted. It happens, it is priced in, and it is 1 in 13.
+    #:
+    #: The 10-15% oscillation band is still real, which is why this is +2% and
+    #: not the +0.5% that paragraph rightly refused.
+    _OPTION_TRAIL_ARM_PCT = 0.02
     #: PROFIT_LOCK was retired 2026-08-06 (commander-approved) after being
     #: PROVED unreachable, not merely rare. Its stages were
     #: ((0.15, 0.08), (0.20, 0.10), (0.40, 0.50), (0.80, 0.65)).
@@ -5688,6 +5747,25 @@ class AutonomousTradingBot:
         # reconstructed after the fact from entry/exit prices alone.
         tracking["trough_price"] = min(tracking.get("trough_price", entry_premium), current_premium)
 
+        # ARCHIVED HERE, BEFORE ANY RUNG CAN RETURN.
+        #
+        # All four rungs below exit with `return True`, and this call used to
+        # sit AFTER them - so the premium that actually triggered an exit was
+        # the one premium never recorded. Every path in
+        # premium_path.position_marks therefore stopped one poll short of its
+        # own ending. Measured 2026-12-08 across 32 recorded paths: not one
+        # ever dipped to or below entry after arming (the minimum after arming
+        # ran +0.26% to +6.48%) while the ledger had those same trades exiting
+        # -0.16% to -8.02%. The corpus could not see the move that ends a
+        # trade, which is the half that decides whether an exit rule was right.
+        #
+        # The 15-second throttle inside _archive_mark is unchanged, and the
+        # stored `target` is now the previous poll's value on the tick that
+        # exits - a one-poll lag on an analysis column, against recording the
+        # decisive price at all.
+        self._archive_mark(
+            symbol, entry_premium, current_premium, peak_premium, tracking)
+
         # Rung 1 — tiered premium HARD BACKSTOP (catastrophe cap).
         for tier_floor, max_loss_pct in self._OPTION_BACKSTOP_TIERS:
             if entry_premium >= tier_floor:
@@ -5748,13 +5826,20 @@ class AutonomousTradingBot:
             trail_floor = peak_premium * (1.0 - self._OPTION_TRAIL_LOCK_FRACTION)
             armed = peak_premium >= entry_premium * (1.0 + self._OPTION_TRAIL_ARM_PCT)
             if armed:
-                # Never below entry: a winner cannot round-trip into a loser
-                # through this rung, which is the whole point of it.
-                protective = max(trail_floor, entry_premium)
+                # NEVER BELOW ENTRY PLUS THE CHARGES, which is the correction.
+                # `max(trail_floor, entry_premium)` held the floor at exactly
+                # entry, so a round trip realised zero gross and -87 net. A
+                # floor at entry is not "cannot become a loser", it is a
+                # guaranteed small loser.
+                profit_floor = entry_premium * (
+                    1.0 + self._OPTION_PROFIT_FLOOR_PCT)
+                protective = max(trail_floor, profit_floor)
                 if protective > trail_floor:
                     label = (
-                        f"TRAIL_LOCK: breakeven floor held at entry {entry_premium:.2f} "
-                        f"after peaking {(peak_premium / entry_premium - 1.0):.1%}"
+                        f"TRAIL_LOCK: profit floor held at {protective:.2f} "
+                        f"(+{self._OPTION_PROFIT_FLOOR_PCT:.0%} on entry "
+                        f"{entry_premium:.2f}) after peaking "
+                        f"{(peak_premium / entry_premium - 1.0):.1%}"
                     )
                 else:
                     label = (
@@ -5787,7 +5872,10 @@ class AutonomousTradingBot:
                     f"hit protective floor {active_floor:.2f}"
                 ), tracking
 
-        self._archive_mark(symbol, entry_premium, current_premium, peak_premium, tracking)
+        # _archive_mark now runs at the TOP of this function, so that the
+        # premium which triggers an exit is recorded too. Only the trace stays
+        # here: it logs state CHANGES and has nothing to say on a tick that
+        # ended the position.
         self._trace_ladder(symbol, entry_premium, current_premium, peak_premium, tracking)
         return False, "", tracking
 
