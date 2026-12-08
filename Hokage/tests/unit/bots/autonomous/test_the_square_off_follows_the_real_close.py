@@ -1,7 +1,8 @@
 """A square-off seven and three quarter hours after the market shut.
 
-MCX positions square off at 23:15 because MCX closes at 23:30. On Sunday
-2026-11-08, Diwali Muhurat trading, MCX closes at 15:30. So a position opened
+MCX positions square off one buffer before the MCX close - 23:15 against a
+23:30 close, and since 2026-12-09 23:40 against the seasonal 23:55 one. On
+Sunday 2026-11-08, Diwali Muhurat trading, MCX closes at 15:30. So a position opened
 that afternoon would have waited for 23:15 with no quotes to exit against from
 15:30 onward, failed to exit, and carried overnight into Monday - through a
 weekend gap, with no stop having ever run. That is the same shape as the
@@ -20,6 +21,7 @@ risk control because of a calendar entry. It does not move.
 """
 from __future__ import annotations
 
+import ast
 import datetime as dt
 from types import SimpleNamespace
 
@@ -48,11 +50,26 @@ def _square_off(day: dt.date, is_mcx: bool) -> tuple[int, int]:
 
 # ======================================================== the ordinary days
 @pytest.mark.parametrize("day", [MONDAY, DEAD_SUNDAY])
-def test_an_ordinary_day_keeps_the_published_constants(day):
-    """These two values are risk controls. Nothing here is allowed to move
-    them on a day with ordinary hours."""
+def test_an_ordinary_day_is_one_buffer_before_that_day_s_close(day):
+    """WHAT A RISK CONTROL HERE ACTUALLY IS, after 2026-12-09.
+
+    This asserted a flat (23, 15) until then, on the belief that 23:15 was a
+    published constant. It is not: it is `23:30 - 15`. Both days below fall
+    inside the extended MCX window (from 2 November), where the ordinary
+    close is 23:55, so the answer is 23:40 - and it is 23:40 for the same
+    reason it used to be 23:15, which is the buffer. The buffer is the risk
+    control and it is asserted as such, so this test cannot be satisfied by
+    writing a new literal.
+    """
+    import hokage.memory.trading_calendar as tc
+
     assert _square_off(day, False) == (15, 20)
-    assert _square_off(day, True) == (23, 15)
+    for is_mcx, segment in ((False, "NSE"), (True, "MCX")):
+        hour, minute = _square_off(day, is_mcx)
+        close = tc.ordinary_session_end(day, segment)
+        assert (close.hour * 60 + close.minute) - (hour * 60 + minute) == \
+            Bot._SQUARE_OFF_BUFFER_MIN[segment]
+    assert _square_off(day, True) == (23, 40)
 
 
 # ====================================================== the special session
@@ -79,23 +96,43 @@ def test_the_special_time_can_only_bring_the_square_off_forward():
 
 
 def test_the_buffers_are_the_ones_already_in_force():
-    """Not new policy. 15:30 close minus 10 is the existing 15:20; 23:30
-    close minus 15 is the existing 23:15."""
+    """Not new policy, and this is the test that proves the 12-09 change
+    added no slack. 15:30 close minus 10 is the long-standing 15:20; 23:30
+    minus 15 is the long-standing 23:15; and 23:55 minus the SAME 15 is
+    23:40, which is the only reason the square-off moved.
+    """
     assert Bot._SQUARE_OFF_BUFFER_MIN == {"NSE": 10, "MCX": 15}
     assert (15, 30 - Bot._SQUARE_OFF_BUFFER_MIN["NSE"]) == (15, 20)
     assert (23, 30 - Bot._SQUARE_OFF_BUFFER_MIN["MCX"]) == (23, 15)
+    assert (23, 55 - Bot._SQUARE_OFF_BUFFER_MIN["MCX"]) == (23, 40)
 
 
-def test_an_unreadable_calendar_leaves_the_constants_alone():
+def test_an_unreadable_calendar_falls_back_to_the_base_close():
+    """THIS TEST WAS VACUOUS and the 12-09 change is what exposed it.
+
+    It stubbed `_special_window_today`, which `_square_off_time` does not
+    call - it imports the calendar itself - and then asserted on a DIFFERENT,
+    unstubbed bot. So it proved only that an ordinary Monday answers; the
+    degraded path it is named for was never entered. Same family as
+    source-rails-must-skip-their-own-prose: a guard that passes for a reason
+    unrelated to what it claims.
+
+    It now breaks the function production actually calls, and asserts the
+    conservative direction: the BASE close, never the extended one, because
+    an exit scheduled after the bell waits for quotes that never come. The
+    last line proves the stub was reached, so this cannot go vacuous again.
+    """
     import hokage.memory.trading_calendar as tc
 
-    bot = _bot(MUHURAT)
-    bot._special_window_today = lambda seg: (_ for _ in ()).throw(
+    real = tc.ordinary_session_end
+    tc.ordinary_session_end = lambda *a, **k: (_ for _ in ()).throw(
         RuntimeError("calendar unreadable"))
-    with pytest.raises(RuntimeError):
-        bot._special_window_today("MCX")
-    # the production accessor swallows it, so the real path still answers
-    assert Bot._square_off_time(_bot(MONDAY), True) == (23, 15)
+    try:
+        assert Bot._square_off_time(_bot(MONDAY), True, MONDAY) == (23, 15)
+        assert Bot._square_off_time(_bot(MONDAY), False, MONDAY) == (15, 20)
+    finally:
+        tc.ordinary_session_end = real
+    assert Bot._square_off_time(_bot(MONDAY), True, MONDAY) == (23, 40)
 
 
 # ================================================ the runway uses the same
@@ -108,7 +145,12 @@ def test_the_runway_is_measured_to_the_square_off_not_the_exchange_close():
                 if (p / "pyproject.toml").is_file())
     src = (root / "src" / "bots" / "autonomous" / "autonomous_bot.py").read_text(
         encoding="utf-8")
-    assert src.count("self._square_off_time(") == 2
+    #: WAS `== 2`. `_minutes_of_runway` is a legitimate third caller added
+    #: 2026-12-09, and a bare count turns every new honest caller into a test
+    #: failure while still permitting a second COPY of the time, which is the
+    #: thing actually worth forbidding (see
+    #: test_no_executable_line_spells_the_square_off_out).
+    assert src.count("self._square_off_time(") >= 2
     # and the pair of literals now lives in exactly ONE place: the helper.
     assert "(23, 15) if is_mcx_instrument else (15, 20)" not in src
     assert src.count("(23, 15) if is_mcx else (15, 20)") == 1
@@ -139,7 +181,10 @@ def test_an_explicit_day_beats_the_wall_clock():
     passed the night before. A function given a clock must use it.
     """
     bot = _bot(MUHURAT)                 # "today" is the special session
-    assert Bot._square_off_time(bot, True, dt.date(2026, 11, 6)) == (23, 15)
+    #: 6 November is an ordinary day inside the extended MCX window, so the
+    #: MCX answer is 23:40 - the point being that it is NOT the special
+    #: session's 15:15 that the wall clock would have produced.
+    assert Bot._square_off_time(bot, True, dt.date(2026, 11, 6)) == (23, 40)
     assert Bot._square_off_time(bot, False, dt.date(2026, 11, 6)) == (15, 20)
     # and with no day it still reads today, which IS the session
     assert Bot._square_off_time(bot, True) == (15, 15)
@@ -169,4 +214,129 @@ def test_the_target_does_not_depend_on_what_day_it_is_read_on():
     answer = bot._adaptive_premium_target(
         14.55, 279.40, 1.307142857142862, "strat-rangefade-mcx-v1",
         "NATURALGAS", True, filled)
-    assert round(answer, 2) == 16.73        # the ladder's own first tick
+    #: 16.73 until 2026-12-09, when the MCX square-off moved from 23:15 to
+    #: 23:40 and this position gained 25 minutes of runway. The target is
+    #: sqrt-damped, so +25 minutes on 765 is +0.23% on the target. Recomputed,
+    #: not adjusted to taste.
+    assert round(answer, 2) == 16.77
+
+# ============================ nobody keeps their own copy of the time
+EXTENDED = dt.date(2026, 12, 9)         # inside the extended MCX window
+BASE_SEASON = dt.date(2027, 4, 1)       # after it lapses
+
+
+def _code_lines(path):
+    """(lineno, code) for every line NOT inside a docstring, comments stripped.
+
+    source-rails-must-skip-their-own-prose, fourth occurrence and counting:
+    the docstrings of the code below quote "23:15" while explaining why it is
+    no longer written anywhere, so a text rail over the whole file either
+    fires on the explanation or is satisfied by it. Docstring spans come from
+    the AST; everything else is executable.
+    """
+    text = path.read_text(encoding="utf-8")
+    spans = []
+    for node in ast.walk(ast.parse(text)):
+        if not isinstance(node, (ast.Module, ast.ClassDef, ast.FunctionDef,
+                                 ast.AsyncFunctionDef)):
+            continue
+        body = getattr(node, "body", None)
+        if (body and isinstance(body[0], ast.Expr)
+                and isinstance(body[0].value, ast.Constant)
+                and isinstance(body[0].value.value, str)):
+            spans.append((body[0].lineno, body[0].end_lineno))
+    out = []
+    for i, line in enumerate(text.splitlines(), 1):
+        if any(a <= i <= b for a, b in spans):
+            continue
+        out.append((i, line.split("#")[0]))
+    return out
+
+
+def _repo_root():
+    import pathlib
+
+    return next(p for p in pathlib.Path(__file__).resolve().parents
+                if (p / "pyproject.toml").is_file())
+
+
+@pytest.mark.parametrize("day,mcx", [(EXTENDED, "23:40"), (BASE_SEASON, "23:15")])
+def test_the_label_is_the_engine_s_own_answer(day, mcx):
+    """A LABEL THAT DISAGREES WITH THE ENGINE IS THE DEFECT, not a typo.
+
+    On 2026-12-09 four places held their own "23:15": a journal line, two
+    dashboard ladder descriptions and the dashboard's `square_off_ist` field.
+    All four would have told the commander 23:15 while positions were held to
+    23:40 - the same shape as the `floor` printed on every poll that could
+    not stop anything.
+    """
+    assert Bot.square_off_label(True, day) == mcx
+    assert Bot.square_off_label(False, day) == "15:20"
+    hour, minute = Bot._square_off_time(_bot(day), True, day)
+    assert Bot.square_off_label(True, day) == "%02d:%02d" % (hour, minute)
+
+
+def test_the_label_degrades_to_the_base_close():
+    """Same direction as the helper: a broken calendar must understate."""
+    import hokage.memory.trading_calendar as tc
+
+    real = tc.ordinary_session_end
+    tc.ordinary_session_end = lambda *a, **k: (_ for _ in ()).throw(
+        RuntimeError("calendar unreadable"))
+    try:
+        assert Bot.square_off_label(True, EXTENDED) == "23:15"
+    finally:
+        tc.ordinary_session_end = real
+    assert Bot.square_off_label(True, EXTENDED) == "23:40"
+
+
+def test_no_executable_line_spells_the_square_off_out():
+    """THE RAIL. One permitted literal: the documented degraded-path fallback,
+    which must stay the BASE close. Anything else is a second copy waiting to
+    go stale, which is the whole defect of 2026-12-09.
+    """
+    permitted = ("fallback = (23, 15)", 'return "23:15"',
+                 "(23, 30 - Bot._SQUARE_OFF", "(23, 55 - Bot._SQUARE_OFF")
+    offenders = []
+    for rel in ("src/bots/autonomous/autonomous_bot.py",
+                "src/hokage/dashboard/api.py",
+                "tools/research/sweep_lab.py"):
+        for lineno, code in _code_lines(_repo_root() / rel):
+            if "23:15" not in code and "23, 15" not in code:
+                continue
+            if any(ok in code for ok in permitted):
+                continue
+            offenders.append("%s:%d: %s" % (rel, lineno, code.strip()))
+    assert not offenders, ("a literal square-off outside the fallback:\n"
+                           + "\n".join(offenders))
+
+
+def test_the_runway_sentence_is_derived_too():
+    """The journal line said "45 minutes of runway" - 22:30 to the stale
+    23:15. To a 23:40 square-off it is 70, so the sentence was wrong in the
+    same breath as the time it named."""
+    b = Bot.__new__(Bot)
+    assert b._minutes_of_runway(EXTENDED) == 70
+    assert b._minutes_of_runway(BASE_SEASON) == 45
+    last_h, last_m = Bot._MCX_LAST_ENTRY
+    hour, minute = Bot._square_off_time(_bot(EXTENDED), True, EXTENDED)
+    assert b._minutes_of_runway(EXTENDED) == \
+        (hour * 60 + minute) - (last_h * 60 + last_m)
+
+
+def test_the_lab_sizes_its_runway_from_production():
+    """A LAB WITH ITS OWN COPY MEASURES A SYSTEM THAT NO LONGER EXISTS.
+
+    `sweep_lab._bars_left` held `(23, 15)`. Left alone it would have modelled
+    every MCX exit at 23:15 while the engine ran to 23:40, sizing each swept
+    target from a session 25 minutes shorter than the one the trade actually
+    ran in - 9 bars of runway at 22:30 instead of 14.
+    """
+    import sweep_lab
+
+    at_2230 = dt.datetime(2026, 12, 9, 22, 30)
+    assert sweep_lab._bars_left(at_2230, "GOLDM") == 14.0
+    assert sweep_lab._bars_left(dt.datetime(2027, 4, 1, 22, 30), "GOLDM") == 9.0
+    hour, minute = Bot._square_off_time(_bot(EXTENDED), True, EXTENDED)
+    assert sweep_lab._bars_left(at_2230, "GOLDM") == \
+        ((hour * 60 + minute) - (22 * 60 + 30)) / 5

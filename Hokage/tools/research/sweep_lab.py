@@ -244,7 +244,14 @@ def _bars_left(bar_date, symbol: str | None) -> float:
     far away at the open, close at the bell."""
     is_mcx = bool(symbol) and symbol in _MCX_FUTURES
     bar_minutes = 5 if is_mcx else 15
-    close_h, close_m = (23, 15) if is_mcx else (15, 20)
+    #: ASKED OF PRODUCTION, for the reason in `production_stop_atr` above: a
+    #: lab holding its own copy of a production constant eventually measures a
+    #: system that no longer exists. This held `(23, 15)` and would have gone
+    #: on modelling MCX exits at 23:15 after the engine moved to 23:40 on
+    #: 2026-12-09 - so every target in a sweep would have been sized from a
+    #: shorter session than the one the trade actually ran in.
+    Bot = _bot()
+    close_h, close_m = Bot._square_off_time(Bot, is_mcx, bar_date.date())
     minutes_left = (close_h - bar_date.hour) * 60 + (close_m - bar_date.minute)
     return max(0.0, minutes_left / bar_minutes)
 

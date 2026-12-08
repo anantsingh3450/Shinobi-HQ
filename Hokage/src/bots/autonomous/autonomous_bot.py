@@ -3758,6 +3758,50 @@ class AutonomousTradingBot:
             # sentence as much as in a guard.
             return "23:30"
 
+    def _minutes_of_runway(self, day=None) -> int:
+        """Minutes between the last entry time and that day's square-off.
+
+        The journal line quoted a flat "45 minutes", which was 22:30 to the
+        stale 23:15. It is 70 minutes to a 23:40 square-off, so the sentence
+        was wrong in the same breath as the time it named.
+        """
+        try:
+            hour, minute = self._square_off_time(True, day)
+            last_h, last_m = self._MCX_LAST_ENTRY
+            return max(0, (hour * 60 + minute) - (last_h * 60 + last_m))
+        except Exception:
+            return 0
+
+    @classmethod
+    def square_off_label(cls, is_mcx: bool, day=None) -> str:
+        """Today's square-off as "23:40", for a sentence or a dashboard field.
+
+        NEVER A LITERAL, and this method exists because literals of it were
+        found in four other places on 2026-12-09: a journal line, two
+        dashboard ladder descriptions and a dashboard `square_off_ist` field,
+        all reading 23:15 while the engine squared off at 23:40. A label that
+        disagrees with the engine is the `the-ladder-floor-is-not-a-stop`
+        defect - a number put in front of the commander that nothing acts on.
+
+        A classmethod because two of those call sites hold only the class.
+        `_square_off_time` reads `_SQUARE_OFF_BUFFER_MIN` off `self`, which
+        resolves on the class, and never reaches `_now_ist` because `day` is
+        always supplied here.
+        """
+        try:
+            if day is None:
+                from integrations.brokers.session_manager import KolkataTime
+
+                day = datetime.now(timezone.utc).astimezone(
+                    KolkataTime()).date()
+            hour, minute = cls._square_off_time(cls, is_mcx, day)
+            return "%02d:%02d" % (hour, minute)
+        except Exception:
+            #: The base-season answer, matching `_square_off_time`'s own
+            #: fallback. Understating it is the safe direction in a sentence
+            #: as much as in a guard.
+            return "23:15" if is_mcx else "15:20"
+
     #: Minutes before the exchange close that each league squares off. These
     #: are not new numbers - they are the gap already implied by the existing
     #: 15:20 (NSE, 15:30 close) and 23:15 (MCX, 23:30 close) constants, named
@@ -3790,48 +3834,77 @@ class AutonomousTradingBot:
         a risk control on the strength of a calendar entry. `min` both fixes
         the MCX case and leaves the NSE constant exactly where it is.
 
-        AND THAT `min` IS WHY THIS FUNCTION NEEDED NO CHANGE on 2026-12-07,
+        THAT `min` IS ALSO WHY THIS FUNCTION NEEDED NO CHANGE on 2026-12-07,
         when the MCX close was found to be 23:55 rather than 23:30 for the
-        US standard-time months. A truer close can only widen the gap this
-        `min` closes, so correcting the calendar underneath cannot move the
-        square-off later. The 23:15 below is a RISK CONSTANT and stays until
-        the commander says otherwise.
+        US standard-time months: a truer close can only widen the gap the
+        `min` closes, so it could not push the square-off later. What it did
+        leave wrong was the ORDINARY answer, which is what this fixes.
 
-        WHAT IT COSTS, SO THE DECISION IS HIS AND NOT AN OVERSIGHT. From
-        2 November 2026 MCX has traded until 23:55 and Hokage has forced
-        every commodity position flat at 23:15 -- forty minutes before the
-        bell, inside the US-overlap window that is the entire thesis of
-        SessionShift, the only module with a live GOLDM cell. Measured on
-        the evening this was found: GOLDM26DEC129000PE was squared off at
-        23:15:19 for -150 gross and -258 net after peaking +3.0% at 17:33,
-        and the tape it would have been managed against for those forty
-        minutes was never recorded, because the same wrong constant stopped
-        the chain recorder at 23:30. The counterfactual is therefore NOT
-        available, and will not be until the recorder has run past 23:30 for
-        a while. Extending this to 23:40 is a one-line change to `ordinary`
-        below; it is not made here.
+        23:15 WAS NEVER AN INDEPENDENT CONSTANT. It is `23:30 - 15` - the
+        base MCX close minus this league's buffer - written out as a literal
+        four lines above the formula that computes exactly that. 15:20 is
+        `15:30 - 10` the same way. `session_window` answers only for SPECIAL
+        sessions and returns None on an ordinary day, so on every ordinary
+        evening the `min` never ran and the stale literal was the whole
+        answer. When the MCX close moved to 23:55 on 2 November the literal
+        did not follow, and from that date Hokage forced every commodity
+        position flat forty minutes before the bell, inside the US-overlap
+        window that is the entire thesis of SessionShift - the only module
+        with a live GOLDM cell. Measured on the evening it was found:
+        GOLDM26DEC129000PE was squared off at 23:15:19 for -150 gross and
+        -258 net after peaking +3.0% at 17:33.
+
+        SO THE ORDINARY ANSWER IS NOW DERIVED, NOT REMEMBERED: the calendar's
+        own seasonal close minus the buffer. That makes the square-off 23:40
+        while the extended window runs and 23:15 again the moment it lapses,
+        with no second edit and no second literal to rot. Commander-approved
+        2026-12-09. THE RISK CONSTANTS ARE THE BUFFERS IN
+        `_SQUARE_OFF_BUFFER_MIN` AND THEY DID NOT MOVE - nothing here holds a
+        position closer to any bell than the 15 minutes that the 23:15/23:30
+        pair already implied.
+
+        ONLY THE DEGRADED PATH KEEPS A LITERAL, and it keeps the BASE close,
+        so a calendar that cannot be read squares off at 23:15 and not 23:40.
+        Understating the close is the safe direction, for the reason in the
+        paragraph above: an exit that waits for quotes that never come.
+
+        WHAT IT COST WHILE IT WAS WRONG is recorded above. The one thing
+        still missing is the COUNTERFACTUAL: the same stale constant stopped
+        the chain recorder at 23:30, so the tape those forty minutes would
+        have been managed against was never written down. It starts existing
+        only now that the recorder runs to 23:58, which means the question
+        "would holding to 23:40 have helped?" is answerable from tape taken
+        after 2026-12-07 and from nothing earlier.
         """
         segment = "MCX" if is_mcx else "NSE"
-        ordinary = (23, 15) if is_mcx else (15, 20)
+        buffer_min = self._SQUARE_OFF_BUFFER_MIN[segment]
+
+        #: The degraded answer, and the only remaining literal: each league's
+        #: BASE close minus its buffer. Never the extended MCX close.
+        fallback = (23, 15) if is_mcx else (15, 20)
 
         if day is None:
             day = self._now_ist().date()
 
+        def _flat_by(close) -> tuple[int, int]:
+            at = (datetime.combine(day, close)
+                  - timedelta(minutes=buffer_min)).time()
+            return (at.hour, at.minute)
+
         try:
             from hokage.memory import trading_calendar
 
+            #: The seasonal ordinary close, NOT a remembered pair.
+            ordinary = _flat_by(
+                trading_calendar.ordinary_session_end(day, segment))
+            #: None on an ordinary day - special sessions only.
             window = trading_calendar.session_window(day, segment)
         except Exception:
-            window = None       # an unreadable calendar changes nothing
+            return fallback     # an unreadable calendar takes the base close
+
         if window is None:
             return ordinary
-
-        close = window[1]
-        buffer_min = self._SQUARE_OFF_BUFFER_MIN[segment]
-        flat_by = (datetime.combine(day, close)
-                   - timedelta(minutes=buffer_min)).time()
-        special = (flat_by.hour, flat_by.minute)
-        return min(ordinary, special)
+        return min(ordinary, _flat_by(window[1]))
 
     #: Underlyings whose tape the archive is expected to hold. Deliberately
     #: the archiver's own list rather than a second copy: a symbol added
@@ -5095,7 +5168,9 @@ class AutonomousTradingBot:
 
         # 2. Time-Based Square-Off (loss protection outranks profit-taking;
         # MCX instruments are recognized by symbol so paper-venue commodity
-        # options still square off at the 23:15 MCX close, not 15:20).
+        # options still square off on the MCX clock, not the 15:20 equity
+        # one. Neither time is written here: both come from the helper,
+        # because the MCX close is seasonal and 23:15 was a stale copy of it.)
         is_crypto = venue and ("crypto" in venue.venue_id.lower() or "binance" in venue.venue_id.lower())
         if not is_crypto:
             sq_hour, sq_min = self._square_off_time(
@@ -7468,8 +7543,10 @@ class AutonomousTradingBot:
                 f"MCX entry window is "
                 f"{'shut for the day' if shut_for_the_day else 'not open yet'}: "
                 f"{hm[0]:02d}:{hm[1]:02d} IST is outside {first}-{last}, which "
-                f"takes no new risk after {last} to leave 45 minutes of runway "
-                f"before the 23:15 square-off.",
+                f"takes no new risk after {last} to leave "
+                f"{self._minutes_of_runway(now_ist.date())} minutes of runway "
+                f"before the {self.square_off_label(True, now_ist.date())} "
+                f"square-off.",
             )
             return
 

@@ -33,6 +33,12 @@ MOVE -- it is sized from the underlying's ATR times the square root of the
 bars left in the session, so it decays as the day runs out of time to deliver
 the move. That is the design, so the alert says so rather than printing
 something that looks fixed.
+
+THE TWO FIGURES QUOTED ABOVE ARE THE 2026-11-06 LOG. They are what the engine
+computed when the MCX square-off was 23:15. Since 2026-12-09 it is 23:40 for
+the US standard-time months, so replaying this same input now gives 16.77 and
+16.64 rather than 16.73 and 16.61. The incident, and every relationship this
+file tests, is unchanged.
 """
 from __future__ import annotations
 
@@ -54,8 +60,21 @@ STRATEGY = "strat-rangefade-mcx-v1"
 UNDERLYING = "NATURALGAS"
 FILLED_AT = datetime(2026, 11, 6, 10, 30, 37, tzinfo=IST)
 
-#: What the ladder printed on its first tick, 66 seconds after the fill.
-LADDER_FIRST_TICK = 16.73
+#: What the ladder printed on its first tick, 66 seconds after the fill, AS
+#: THE ENGINE STOOD THAT DAY. Kept for the record; it is not what the current
+#: engine computes - see LADDER_FIRST_TICK.
+LOGGED_FIRST_TICK_2026_11_06 = 16.73
+#: What the ladder computes for the same input TODAY. The target is sized from
+#: the bars left to the SQUARE-OFF, and on 2026-12-09 the MCX square-off moved
+#: from 23:15 to 23:40 (the 23:15 literal was a stale copy of "base close
+#: minus the buffer"; the ordinary answer is derived from the seasonal close
+#: now). This position therefore gains 25 minutes of runway, and because the
+#: figure is sqrt-damped that is +0.23%: 16.73 -> 16.77.
+#:
+#: THE INCIDENT IS UNAFFECTED. Everything this file asserts is a RELATIONSHIP
+#: between the seed, the ladder and the dead number, and all of them hold at
+#: either value. Recomputed from the function, never adjusted to taste.
+LADDER_FIRST_TICK = 16.77
 #: What the alert said instead.
 DEAD_NUMBER = 16.01
 
@@ -109,9 +128,23 @@ def test_the_dead_number_was_reachable_and_the_real_one_was_not(bot):
 
 
 def test_the_real_exit_price_did_clear_the_real_target(bot):
-    """It sold at 16.65 against 16.61. The engine was never wrong."""
+    """It sold at 16.65. The engine was never wrong - but the margin is now
+    thin enough to be worth saying out loud.
+
+    On the day, the logged target at that instant was 16.61 and the fill
+    cleared it by 0.04. With the square-off at 23:40 the same instant computes
+    16.64, so the historical fill still clears, by 0.01. The conclusion of the
+    incident survives; what has changed is that this assertion is now the
+    earliest warning in the suite if the target formula drifts further. If a
+    future change pushes it past 16.65, that is a real finding about the
+    formula and not a number to update.
+    """
     at_exit = datetime(2026, 11, 6, 11, 56, 44, tzinfo=IST)
-    assert 16.65 >= round(_target(bot, at=at_exit), 2) == 16.61
+    live = round(_target(bot, at=at_exit), 2)
+    assert live == 16.64, "the target at the exit instant"
+    assert 16.65 >= live, "the real fill no longer clears the computed target"
+    #: what the log actually said that day, for the record
+    assert 16.65 >= 16.61
 
 
 # ===================================================== the target does move
@@ -185,7 +218,11 @@ def test_an_adaptive_target_is_announced_as_adaptive(uplink):
         target=LADDER_FIRST_TICK, edge=69.0, strategy="RangeFade",
         target_adaptive=True)
     msg = uplink._sent[0]
-    assert "₹16.73" in msg
+    #: DERIVED FROM THE CONSTANT, not a second copy of it. This line read
+    #: "₹16.73" and so pinned the figure twice - once as the argument and
+    #: once as the expectation - which is the same duplicated-literal shape as
+    #: the stale 23:15 square-off this file's numbers moved for.
+    assert f"₹{LADDER_FIRST_TICK:.2f}" in msg
     assert "adaptive" in msg
     assert "runs out of time" in msg, (
         "a figure presented as fixed is the defect in a different font")

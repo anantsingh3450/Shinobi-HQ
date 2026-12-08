@@ -2300,7 +2300,9 @@ def create_dashboard_api(
             from bots.autonomous.autonomous_bot import AutonomousTradingBot as _Bot
             payload["exit_ladder"] = {
                 "order": [
-                    "KILL_SWITCH", "EOD_SQUARE_OFF (15:20 NSE / 23:15 MCX)",
+                    "KILL_SWITCH",
+                    f"EOD_SQUARE_OFF ({_Bot.square_off_label(False)} NSE / "
+                    f"{_Bot.square_off_label(True)} MCX)",
                     "TIERED_PREMIUM_BACKSTOP", "UNDERLYING_THESIS_STOP",
                     "TARGET_HIT (adaptive)",
                     "TRAIL_LOCK",
@@ -2428,7 +2430,9 @@ def create_dashboard_api(
                 lh, lm = bot._MCX_LAST_ENTRY
                 gates: dict = {
                     "session_window_ist": f"{fh:02d}:{fm:02d}-{lh:02d}:{lm:02d}",
-                    "square_off_ist": "23:15",
+                    #: Asked of the engine. It read "23:15" while the engine
+                    #: squared off at 23:40, because the MCX close is seasonal.
+                    "square_off_ist": bot.square_off_label(True),
                     "reentry_cooldown_minutes": bot._REENTRY_COOLDOWN_MINUTES,
                     "vix_block_percentile": bot._VIX_PERCENTILE_BLOCK,
                     "correlation_families": {"ENERGY": ["CRUDEOIL", "NATURALGAS"], "PRECIOUS": ["GOLDM", "SILVERM"]},
@@ -2508,7 +2512,8 @@ def create_dashboard_api(
             from bots.autonomous.autonomous_bot import AutonomousTradingBot as _Bot
             payload["exit_ladder"] = {
                 "order": [
-                    "KILL_SWITCH", "TIME_SQUARE_OFF (23:15 MCX)",
+                    "KILL_SWITCH",
+                    f"TIME_SQUARE_OFF ({_Bot.square_off_label(True)} MCX)",
                     "TIERED_PREMIUM_BACKSTOP", "UNDERLYING_THESIS_STOP",
                     "TARGET_HIT (adaptive)",
                     "TRAIL_LOCK",

@@ -41,11 +41,22 @@ AND IT FLIPS TWICE A YEAR WITH NOTHING ERRORING: correct in October, wrong
 in November, correct again in March, no exception anywhere. Same shape as
 a-handled-none-reverts-six-fixes.
 
-THE SQUARE-OFF IS DELIBERATELY NOT MOVED. 23:15 is a risk constant. The
-`min` in `_square_off_time` means a truer close can only ever widen the gap
-it closes, so correcting the calendar cannot push an exit later - which is
-tested below, because "my fix did not quietly extend how long his money sits
-in the market" is the single most important thing in this file.
+THE SQUARE-OFF WAS DELIBERATELY NOT MOVED BY THIS FIX, and the `min` in
+`_square_off_time` is what guaranteed that: a truer close can only ever widen
+the gap it closes, so correcting the calendar could not push an exit later.
+That property is still tested below, because "my fix did not quietly extend
+how long his money sits in the market" is the single most important thing in
+this file.
+
+IT WAS MOVED ON 2026-12-09, SEPARATELY AND ON THE COMMANDER'S WORD ("fix the
+mcx square off"), once it was clear that 23:15 had never been an independent
+constant at all: it is `23:30 - 15`, the base close minus the league buffer,
+hardcoded beside the formula that derives exactly that. The ordinary answer
+is now derived from the seasonal close, so it reads 23:40 while the extended
+window runs and 23:15 the moment it lapses. The risk constants are the
+buffers, and they did not move. The assertions below were rewritten to pin
+the derivation rather than the literal - see
+test_the_square_off_tracks_the_seasonal_close.
 """
 from __future__ import annotations
 
@@ -231,17 +242,61 @@ def _bot():
     return bot, Bot
 
 
-@pytest.mark.parametrize("day", [BASE, EXTENDED, LAPSED])
-def test_the_mcx_square_off_stays_at_2315(day):
-    """THE MOST IMPORTANT TEST IN THIS FILE.
+@pytest.mark.parametrize("day,expected", [(BASE, (23, 15)),
+                                          (EXTENDED, (23, 40)),
+                                          (LAPSED, (23, 15))])
+def test_the_square_off_tracks_the_seasonal_close(day, expected):
+    """THE MOST IMPORTANT TEST IN THIS FILE, and it changed meaning once.
 
-    Correcting the close must not extend how long the commander's money sits
-    in the market. 23:15 is a risk constant and moving it is his decision,
-    not a side effect of a calendar fix. The `min` in `_square_off_time` is
-    what guarantees this: a later close only widens the gap it closes.
+    It used to assert a flat (23, 15) on all three days, which was right
+    while the calendar fix was the only thing shipping: that fix must not
+    extend how long the commander's money sits in the market, and the `min`
+    guaranteed it did not.
+
+    On 2026-12-09, on his word, the ordinary answer became derived. So the
+    thing to pin is no longer a literal but the RELATIONSHIP: the square-off
+    is always exactly one league buffer before whatever that day's ordinary
+    close is, in both seasons, and it returns to 23:15 by itself when the
+    extended window lapses. LAPSED proving (23, 15) is what says no second
+    edit will be needed in March.
     """
     bot, Bot = _bot()
-    assert Bot._square_off_time(bot, True, day) == (23, 15)
+    assert Bot._square_off_time(bot, True, day) == expected
+    #: and it IS the buffer, not a coincidence
+    close = tc.ordinary_session_end(day, "MCX")
+    h, m = expected
+    assert (close.hour * 60 + close.minute) - (h * 60 + m) ==         Bot._SQUARE_OFF_BUFFER_MIN["MCX"]
+
+
+def test_the_square_off_never_lands_after_the_close():
+    """THE INVARIANT THAT MUST SURVIVE EVERY FUTURE EDIT. Whatever the season
+    and whatever the calendar says, the square-off is strictly before the
+    bell, because an exit with no quotes to trade against is the hazard the
+    whole helper exists to prevent.
+    """
+    bot, Bot = _bot()
+    for day in (BASE, EXTENDED, LAPSED):
+        h, m = Bot._square_off_time(bot, True, day)
+        close = tc.ordinary_session_end(day, "MCX")
+        assert (h * 60 + m) < (close.hour * 60 + close.minute)
+
+
+def test_an_unreadable_calendar_squares_off_on_the_base_close():
+    """THE DEGRADED PATH, which now carries the only literal left. It must
+    choose 23:15 and never 23:40: understating the close costs opportunity,
+    overstating it leaves an exit waiting for quotes that never come.
+    """
+    bot, Bot = _bot()
+    real = tc.ordinary_session_end
+    tc.ordinary_session_end = lambda *a, **k: (_ for _ in ()).throw(
+        RuntimeError("calendar unreadable"))
+    try:
+        assert Bot._square_off_time(bot, True, EXTENDED) == (23, 15)
+        assert Bot._square_off_time(bot, False, EXTENDED) == (15, 20)
+    finally:
+        tc.ordinary_session_end = real
+    #: and the stub really was reached - otherwise this proves nothing
+    assert Bot._square_off_time(bot, True, EXTENDED) == (23, 40)
 
 
 @pytest.mark.parametrize("day", [BASE, EXTENDED, LAPSED])
@@ -250,16 +305,22 @@ def test_the_index_square_off_stays_at_1520(day):
     assert Bot._square_off_time(bot, False, day) == (15, 20)
 
 
-def test_the_square_off_is_still_before_the_close_in_both_seasons():
-    """The gap it leaves is now visible and unequal, which is the finding
-    handed to the commander rather than acted on: 15 minutes in the base
-    season, 40 in the extended one."""
+def test_the_gap_to_the_close_is_equal_in_both_seasons():
+    """THE WHOLE POINT OF THE 12-09 CHANGE, as one assertion.
+
+    Before it, this test asserted an UNEQUAL gap - 15 minutes in the base
+    season and 40 in the extended one - and that inequality was the defect
+    written down as a finding. The gap is the buffer now, so it is the same
+    number in both seasons, and that is what makes the behaviour seasonal
+    without being a second constant.
+    """
     bot, Bot = _bot()
-    for day, gap in ((BASE, 15), (EXTENDED, 40)):
+    gaps = set()
+    for day in (BASE, EXTENDED, LAPSED):
         h, m = Bot._square_off_time(bot, True, day)
         close = tc.ordinary_session_end(day, "MCX")
-        minutes = (close.hour * 60 + close.minute) - (h * 60 + m)
-        assert minutes == gap
+        gaps.add((close.hour * 60 + close.minute) - (h * 60 + m))
+    assert gaps == {Bot._SQUARE_OFF_BUFFER_MIN["MCX"]}
 
 
 # ========================================= nothing decides on a literal again
