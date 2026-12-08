@@ -37,7 +37,7 @@ POLL_SECONDS = 20
 
 _COLUMNS = ("position_id", "market", "direction", "quantity", "entry_price",
             "realized_pnl", "unrealized_pnl", "status", "opened_at",
-            "closed_at", "strategy_id")
+            "closed_at", "strategy_id", "charges", "failure_reason")
 
 
 def _say(line: str) -> None:
@@ -72,9 +72,26 @@ def _entry_line(row: dict) -> str:
 
 
 def _exit_line(row: dict) -> str:
+    """WHY, NOT JUST HOW MUCH.
+
+    This said status and realised P&L and stopped. An exit line without its
+    mechanism cannot answer the only question worth asking of an exit - the
+    2026-12-08 profit floor went live needing exactly this - and
+    `failure_reason` is where the mechanism lives. Charges too: every P&L
+    figure in this project is gross unless it says otherwise, and on a small
+    position the 87 mean charge is the difference between a win and a loss.
+    """
+    gross = row.get("realized_pnl")
+    charges = row.get("charges")
+    try:
+        net = f"  net {_money(float(gross or 0) - float(charges or 0))}"
+    except (TypeError, ValueError):
+        net = ""
+    reason = (row.get("failure_reason") or "no reason recorded").strip()
     return (f"EXIT   {row.get('market')}  {row.get('status')}  "
-            f"realised {_money(row.get('realized_pnl'))}  "
-            f"[{row.get('strategy_id')}]  closed {row.get('closed_at')}")
+            f"gross {_money(gross)}  charges {_money(charges)}{net}  "
+            f"[{row.get('strategy_id')}]  closed {row.get('closed_at')}  "
+            f"WHY: {reason}")
 
 
 def main() -> int:
