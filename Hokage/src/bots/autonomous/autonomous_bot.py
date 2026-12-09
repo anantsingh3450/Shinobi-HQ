@@ -9614,7 +9614,36 @@ class AutonomousTradingBot:
                     quantity=qty,
                     order_type=OrderType.MARKET,
                     venue_id=venue.venue_id,
-                    strategy_id=proposal.name,
+                    # THE ARENA STRATEGY, NOT THE PLAYBOOK'S DISPLAY NAME.
+                    #
+                    # This said `proposal.name`, which is the text
+                    # `generators.py` builds as "Heuristic SENSEX Strategy".
+                    # The venue copies an order's strategy_id onto the trade
+                    # and the portfolio copies it onto the position, so every
+                    # index position ever booked carries a playbook's label
+                    # in the field that is supposed to say which arena
+                    # strategy owns the asset. The MCX path twelve hundred
+                    # lines up passes `selected_sid` here, which is why the
+                    # commodity side is attributed correctly and the index
+                    # side is not.
+                    #
+                    # MEASURED 2026-12-09: the whole index record is two
+                    # positions - SENSEX 30 Nov and BANKNIFTY 24 Aug - and
+                    # BOTH carry a Heuristic name, so
+                    # `strat-macrobreakout-commodities-v1`, the only ACTIVE
+                    # strategy in the index book, reads n=0 in the ledger
+                    # while having traded twice. Anything that measures per
+                    # strategy off `positions` - the audit, retirement,
+                    # chest accounting, the drift panel - sees a strategy
+                    # that has never traded.
+                    #
+                    # NOTHING IS LOST BY CHANGING IT. The playbook identity
+                    # already has its own field below, and `selected_sid` is
+                    # the same value this path already uses to draw the
+                    # strategy's war chest at `_strategy_available_capital`.
+                    # It cannot be None: an unresolvable record stands aside
+                    # at the guard above rather than reaching here.
+                    strategy_id=selected_sid,
                     execution_reason="Autonomous CIO Allocation Sized Entry",
                     playbook_id=playbook_id,
                     volatility_regime=volatility_regime
