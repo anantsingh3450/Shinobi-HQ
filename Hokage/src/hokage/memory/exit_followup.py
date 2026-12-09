@@ -223,6 +223,41 @@ def observe(position_id: str, last_price: float | None,
         return False
 
 
+def mark_is_an_observation(captured_at: str, underlying: str | None) -> bool:
+    """Was this quote taken while the contract's own market was trading?
+
+    MEASURED 2026-12-09: 8 of the 45 marks in this corpus (17.8%) were taken
+    after their market had shut, and 5 of those are one 4,050 print
+    re-stamped every fifteen minutes through the night. Worse than noise -
+    the SENSEX exit of 30 November was reported as "+23.88%, it DID reach the
+    target we abandoned" on the strength of an 816.00 print taken at 15:38,
+    eight minutes after the 15:30 close. In session the high was 727.50, the
+    target was 744.52, and it never got there. A post-close print flipped a
+    verdict and more than doubled a headline.
+
+    THE ROWS STAY. An audit trail that edits itself is worthless, and the
+    recorder's mistake is part of the record. They are refused here, at read
+    time, so nothing judges on them - and `coverage` counts them out loud
+    rather than letting them disappear quietly.
+
+    Keyed on the UNDERLYING ROOT, never the tradingsymbol: the segment map is
+    an exact lookup, so GOLDM26DEC129000PE resolves to NSE's 15:30 and would
+    refuse every MCX evening mark this book is mostly made of.
+    """
+    if not underlying:
+        return True          # unknown is not outside - see is_outside_session
+    try:
+        from hokage.memory import option_archive
+
+        when = dt.datetime.fromisoformat(str(captured_at))
+        if when.tzinfo is None:
+            when = when.replace(tzinfo=dt.timezone.utc)
+        return not option_archive.is_outside_session(
+            when.astimezone(IST), str(underlying))
+    except Exception:
+        return True
+
+
 def followups(limit: int | None = None) -> list[dict]:
     """Every recorded exit, newest first, with its observations attached."""
     conn = connect()
@@ -238,7 +273,19 @@ def followups(limit: int | None = None) -> list[dict]:
                 "SELECT captured_at, last_price, bid, ask FROM"
                 " exit_observations WHERE position_id = ?"
                 " ORDER BY captured_at", (item["position_id"],)).fetchall()
-            item["observations"] = [dict(m) for m in marks]
+            kept, refused = [], 0
+            for m in marks:
+                if mark_is_an_observation(m["captured_at"],
+                                          item.get("underlying")):
+                    kept.append(dict(m))
+                else:
+                    refused += 1
+            item["observations"] = kept
+            #: Marks that exist in the table but are not evidence - taken
+            #: while that contract's market was shut. Carried on the row so a
+            #: caller can SAY so; dropping them silently is how a frozen
+            #: price counts as an observation.
+            item["marks_outside_session"] = refused
             out.append(item)
         return out
     finally:
@@ -261,7 +308,14 @@ def coverage() -> dict:
         ).fetchone()[0]
         marks = conn.execute(
             "SELECT count(*) FROM exit_observations").fetchone()[0]
+        refused = 0
+        for row in followups():
+            refused += int(row.get("marks_outside_session") or 0)
         return {"exits": total, "with_observations": watched,
-                "without_observations": total - watched, "marks": marks}
+                "without_observations": total - watched,
+                "marks": marks - refused,
+                #: Rows in `exit_observations` that are NOT evidence: taken
+                #: after their own market had shut. Reported, never hidden.
+                "marks_outside_session": refused}
     finally:
         conn.close()

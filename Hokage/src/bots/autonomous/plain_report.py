@@ -384,6 +384,15 @@ def build_post_exit_report(
     if s["unwatched"]:
         lines.append(f"  not watched         {s['unwatched']}"
                      f"   <- no quotes came back; NOT a verdict")
+    # MARKS THAT EXIST AND ARE NOT EVIDENCE. Quoted after that contract's own
+    # market had shut, so they are the last print repeated, not a price
+    # anyone could have traded at. One of them had been reporting a SENSEX
+    # exit as "+23.88%, it DID reach the target we abandoned" off a print
+    # timed eight minutes past the bell.
+    refused = sum(int(r.get("marks_outside_session") or 0) for r in rows)
+    if refused:
+        lines.append(f"  quotes refused      {refused}"
+                     f"   <- taken after that market shut, so not evidence")
     if unrecorded:
         lines.append(f"  never recorded      {unrecorded}"
                      f"   <- missing from the corpus entirely")
@@ -398,12 +407,25 @@ def build_post_exit_report(
         if judged["verdict"] == Verdict.UNWATCHED:
             still = (now_iso is not None
                      and str(row.get("follow_until") or "") > now_iso)
-            lines.append(
-                "   NOT WATCHED YET - the window is still open, so the "
-                "aftermath is not in yet."
-                if still else
-                "   NOT WATCHED - no quote came back inside the window. That "
-                "is a gap in the measurement, not a good exit.")
+            # THREE DIFFERENT REASONS FOR NO AFTERMATH, and only one of them
+            # is our failure. A square-off exit is minutes from the bell, so
+            # its two-hour window is mostly a shut market - calling that "a
+            # gap in the measurement" blames the recorder for the clock, and
+            # it is the commonest case on the index side, where every EOD
+            # exit lands ten minutes before the close.
+            shut_out = int(row.get("marks_outside_session") or 0) > 0
+            if still:
+                lines.append("   NOT WATCHED YET - the window is still open, "
+                             "so the aftermath is not in yet.")
+            elif shut_out:
+                lines.append(
+                    "   NO AFTERMATH TO SEE - the market shut before the "
+                    "window closed, so every later quote was the same last "
+                    "print. Not a gap in the measurement.")
+            else:
+                lines.append(
+                    "   NOT WATCHED - no quote came back inside the window. "
+                    "That is a gap in the measurement, not a good exit.")
             lines.append("")
             continue
 

@@ -4350,7 +4350,7 @@ class AutonomousTradingBot:
         trading loop is two layers above it.
         """
         try:
-            from hokage.memory import exit_followup
+            from hokage.memory import exit_followup, option_archive
 
             watching = exit_followup.watchlist(when)
             if not watching:
@@ -4362,11 +4362,36 @@ class AutonomousTradingBot:
             # other with no aftermath at all - the same confusion of a
             # contract with a position that was dropping the exits upstream.
             # The premium is identical for both, so both get the mark.
+            # AND NOT WHILE THAT CONTRACT'S MARKET IS SHUT. PHASE 1 above
+            # asks three guards before it records anything; this phase asked
+            # none of them, in the same function, twelve lines later. The
+            # cost, measured 2026-12-09: 8 of 45 marks in this corpus were
+            # taken after the close, 5 of them one 4,050 print re-stamped
+            # every fifteen minutes through the night - and the SENSEX exit of
+            # 30 November was reported "+23.88%, it DID reach the target we
+            # abandoned" off an 816.00 print timed 15:38, eight minutes past
+            # the 15:30 bell. In session its high was 727.50 against a 744.52
+            # target. A frozen price is not an observation, and here one
+            # flipped a verdict.
+            #
+            # THE ROOT, NOT THE TRADINGSYMBOL. `underlying` is what the row
+            # stores for exactly this reason: the segment map is an exact
+            # lookup, so GOLDM26DEC129000PE would resolve to NSE's 15:30 and
+            # refuse every MCX evening mark.
             keys: dict[str, list[str]] = {}
             for row in watching:
+                if option_archive.is_outside_session(
+                        when, row.get("underlying")):
+                    continue
                 exchange = row.get("exchange") or "NFO"
                 keys.setdefault(f"{exchange}:{row['contract']}",
                                 []).append(row["position_id"])
+            if not keys:
+                # EVERY WATCHED CONTRACT IS SHUT. `kite.quote([])` is a round
+                # trip that can only return nothing, and the empty-watchlist
+                # guard above does not cover this second way of arriving at
+                # an empty key set.
+                return
             quotes = kite.quote(list(keys)) or {}
             stored = 0
             for key, position_ids in keys.items():

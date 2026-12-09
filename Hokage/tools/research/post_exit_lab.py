@@ -146,6 +146,10 @@ def report(limit: int | None = None) -> str:
     out.append(f"  WITHOUT any observation   {cover['without_observations']}"
                f"   <- excluded from every rate below")
     out.append(f"  post-exit marks stored    {cover['marks']}")
+    if cover.get("marks_outside_session"):
+        out.append(f"  refused, market was shut  "
+                   f"{cover['marks_outside_session']}"
+                   f"   <- recorded, NOT evidence")
     gap = exits_the_recorder_never_saw()
     if gap["ledger_exits"]:
         out.append("")

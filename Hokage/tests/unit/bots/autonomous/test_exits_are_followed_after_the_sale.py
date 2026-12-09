@@ -23,6 +23,7 @@ from __future__ import annotations
 import datetime as dt
 import inspect
 import textwrap
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -436,3 +437,125 @@ def test_the_dead_attribute_read_does_not_come_back():
              and n.args and isinstance(n.args[0], ast.Constant)}
     assert "decision_id" in reads, "the key must come from the entry's identity"
     assert "position_id" not in reads, "tracking has never held that key"
+
+
+# ========== a frozen price is not an observation here either (2026-12-09)
+def test_a_shut_market_is_not_quoted(store, monkeypatch):
+    """PHASE 1 of the chain sweep asks three session guards before it records
+    anything. This phase asked none of them - in the same function, twelve
+    lines later.
+
+    MEASURED: 8 of the 45 marks in the live corpus were taken after their own
+    market had shut, 5 of them one 4,050 print re-stamped every fifteen
+    minutes through the night. And the SENSEX exit of 30 November was being
+    reported as "+23.88%, it DID reach the target we abandoned" off an 816.00
+    print timed 15:38 - eight minutes past the 15:30 bell. In session its
+    high was 727.50 against a 744.52 target, so a post-close print more than
+    doubled the headline AND flipped a factual claim.
+    """
+    now = dt.datetime(2026, 12, 7, 18, 0, tzinfo=dt.timezone.utc)
+    store.remember_exit(
+        position_id="dec-1", contract="GOLDM26DEC129000PE",
+        underlying="GOLDM", exchange="MCX", strategy_id=None, quantity=10,
+        entry_price=4026.5, exit_price=4011.5, exit_reason="EOD",
+        target_price=None, stop_price=None, peak_price=None, gross_pnl=None,
+        charges=None, exited_at=now, follow_minutes=600)
+
+    calls = []
+
+    class _Kite:
+        def quote(self, keys):
+            calls.append(list(keys))
+            return {k: {"last_price": 4050.0} for k in keys}
+
+    bot = object.__new__(Bot)
+    from hokage.memory import option_archive
+
+    # THE WINDOW MUST STILL BE OPEN, or this test proves nothing. The first
+    # draft used the default 120 minutes and probed seven hours later, so
+    # `watchlist` was already empty and no quote happened for a reason that
+    # had nothing to do with the guard: deleting the guard outright left this
+    # test green. Ten hours of window, probed inside it, and the only thing
+    # that can keep the broker quiet is the session check.
+    shut_moment = now + dt.timedelta(hours=7)
+    assert exit_followup_rows_open_at(store, shut_moment), \
+        "the window must still be open at the moment under test"
+
+    monkeypatch.setattr(option_archive, "is_outside_session",
+                        lambda when, sym: True)
+    bot._observe_exited_contracts(_Kite(), shut_moment)
+    assert calls == [], "a shut market must not even be quoted"
+
+    monkeypatch.setattr(option_archive, "is_outside_session",
+                        lambda when, sym: False)
+    bot._observe_exited_contracts(_Kite(), shut_moment)
+    assert calls == [["MCX:GOLDM26DEC129000PE"]], \
+        "and with the market open, the same moment IS quoted"
+
+
+def exit_followup_rows_open_at(store, when) -> bool:
+    return bool(store.watchlist(when))
+
+
+def test_the_guard_is_asked_with_the_root_not_the_tradingsymbol():
+    """`CALENDAR_SEGMENT` is an exact lookup: "GOLDM" is MCX and closes 23:55,
+    "GOLDM26DEC129000PE" misses it and falls back to NSE's 15:30. That
+    fallback is documented as the permissive answer - and it is, for a caller
+    that STAMPS. For one that SKIPS it is the opposite: it would refuse every
+    MCX evening mark, which is most of this book.
+
+    Read from the AST, so the argument is checked and not its neighbourhood.
+    """
+    import ast
+
+    fn = next(n for n in ast.walk(ast.parse(_bot_source()))
+              if isinstance(n, ast.FunctionDef)
+              and n.name == "_observe_exited_contracts")
+    calls = [n for n in ast.walk(fn)
+             if isinstance(n, ast.Call)
+             and isinstance(n.func, ast.Attribute)
+             and n.func.attr == "is_outside_session"]
+    assert len(calls) == 1, "expected exactly one session guard here"
+    arg = calls[0].args[1]
+    assert isinstance(arg, ast.Call) and arg.func.attr == "get", \
+        "the guard must be asked with the stored root"
+    assert arg.args[0].value == "underlying", \
+        f"asked with {ast.dump(arg)} - a tradingsymbol resolves to NSE 15:30"
+
+
+def _bot_source() -> str:
+    root = next(p for p in Path(__file__).resolve().parents
+                if (p / "pyproject.toml").is_file())
+    return (root / "src" / "bots" / "autonomous"
+            / "autonomous_bot.py").read_text(encoding="utf-8")
+
+
+def test_a_mark_from_a_shut_market_is_refused_at_read_time(store):
+    """The rows STAY - an audit trail that edits itself is worthless - but
+    nothing judges on them, and the count is reported rather than vanishing.
+    """
+    now = dt.datetime(2026, 11, 30, 8, 30, tzinfo=dt.timezone.utc)  # 14:00 IST
+    store.remember_exit(
+        position_id="sx-1", contract="SENSEX26D0384500CE",
+        underlying="SENSEX", exchange="BFO", strategy_id=None, quantity=20,
+        entry_price=638.4, exit_price=658.7, exit_reason="TRAIL_LOCK",
+        target_price=744.52, stop_price=None, peak_price=None, gross_pnl=None,
+        charges=None, exited_at=now)
+    # 15:23 IST - in session. 15:38 IST - eight minutes past the bell.
+    store.observe("sx-1", 727.5,
+                  when=dt.datetime(2026, 11, 30, 9, 53, tzinfo=dt.timezone.utc))
+    store.observe("sx-1", 816.0,
+                  when=dt.datetime(2026, 11, 30, 10, 8, tzinfo=dt.timezone.utc))
+
+    row = store.followups()[0]
+    assert [m["last_price"] for m in row["observations"]] == [727.5]
+    assert row["marks_outside_session"] == 1
+    cover = store.coverage()
+    assert cover["marks"] == 1, "the refused mark must not be counted as one"
+    assert cover["marks_outside_session"] == 1
+
+    from hokage.memory.exit_verdict import judge
+    j = judge(row)
+    assert j["high_after"] == pytest.approx(727.5), "816.00 was never tradable"
+    assert j["reached_target"] is False, (
+        "the post-close print was flipping this to True")

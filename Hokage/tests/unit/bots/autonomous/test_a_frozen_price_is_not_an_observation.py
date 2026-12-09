@@ -221,3 +221,59 @@ def test_is_after_close_splits_the_two_segments_at_1947(symbol, shut_at_1947):
     import hokage.memory.option_archive as oa
 
     assert oa.is_after_close(EVENING, symbol) is shut_at_1947
+
+
+# ===== the three guards under one name, for the second caller (2026-12-09)
+@pytest.mark.parametrize("at,root,outside,why", [
+    (dt.datetime(2026, 11, 30, 15, 23, tzinfo=IST), "SENSEX", False,
+     "in session"),
+    (dt.datetime(2026, 11, 30, 15, 38, tzinfo=IST), "SENSEX", True,
+     "eight minutes past the 15:30 bell - this print gave a +23.88% headline"),
+    (dt.datetime(2026, 12, 7, 16, 0, tzinfo=IST), "GOLDM", False,
+     "MCX trades all afternoon; refusing this would gut the corpus"),
+    (dt.datetime(2026, 12, 7, 19, 2, tzinfo=IST), "GOLDM", False,
+     "MCX evening"),
+    (dt.datetime(2026, 12, 7, 23, 56, tzinfo=IST), "GOLDM", True,
+     "past the 23:55 close"),
+    (dt.datetime(2026, 12, 8, 1, 11, tzinfo=IST), "GOLDM", True,
+     "THE SUBTLE ONE: 01:11 is not 'after 23:55' on its own date, so "
+     "is_after_close alone says False. Five frozen 4,050 prints got in here"),
+    (dt.datetime(2026, 12, 7, 8, 30, tzinfo=IST), "GOLDM", True,
+     "before the MCX open"),
+])
+def test_is_outside_session_answers_for_the_instant_not_the_day(
+        at, root, outside, why):
+    """One name for the three guards the chain sweep composes by hand.
+
+    It exists because a SECOND caller appeared - the post-exit watch - which
+    asked none of them, in the same function twelve lines below the loop that
+    asks all three. 8 of the 45 marks in the live post-exit corpus were taken
+    after their own market had shut.
+    """
+    import hokage.memory.option_archive as oa
+
+    assert oa.is_outside_session(at, root) is outside, why
+
+
+def test_an_unknown_day_is_not_treated_as_outside():
+    """Same doctrine as `remember`: an archive that silently stops recording
+    at the end of the calendar's span is a worse failure than a stale row."""
+    import hokage.memory.option_archive as oa
+
+    far_future = dt.datetime(2031, 6, 10, 12, 0, tzinfo=IST)
+    assert oa.is_outside_session(far_future, "GOLDM") is False
+
+
+def test_a_tradingsymbol_is_the_wrong_argument_and_this_shows_why():
+    """Not a rail on a caller - a demonstration that the fallback which is
+    permissive for a STAMPING caller is restrictive for a SKIPPING one.
+
+    `CALENDAR_SEGMENT` is an exact lookup, so the root resolves to MCX and
+    23:55 while the full tradingsymbol misses and falls back to NSE's 15:30.
+    """
+    import hokage.memory.option_archive as oa
+
+    evening = dt.datetime(2026, 12, 7, 19, 0, tzinfo=IST)
+    assert oa.is_outside_session(evening, "GOLDM") is False
+    assert oa.is_outside_session(evening, "GOLDM26DEC129000PE") is True, (
+        "the tradingsymbol would refuse every MCX evening mark")

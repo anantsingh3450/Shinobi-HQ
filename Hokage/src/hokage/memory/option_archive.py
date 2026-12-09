@@ -323,6 +323,45 @@ def is_after_close(when: dt.datetime | None = None,
     return when.time() >= session_end_for(symbol, when.date())
 
 
+def is_outside_session(when: dt.datetime, symbol: str | None) -> bool:
+    """Must a quote taken at this instant be refused as an observation?
+
+    THE SAME THREE QUESTIONS THE CHAIN SWEEP ASKS, under one name. That loop
+    asks `market_was_open`, `is_before_open` and `is_after_close` in
+    sequence, and a source rail pins that spelling there - deliberately, it
+    was written after each one was missed in turn. This exists because a
+    SECOND caller appeared on 2026-12-09 (the post-exit watch) which asked
+    none of them, and three guards a caller must remember to compose is two
+    too many.
+
+    PASS THE ROOT, NOT THE TRADINGSYMBOL. `CALENDAR_SEGMENT` is an exact
+    dictionary lookup, so "GOLDM" resolves to MCX and 23:55 while
+    "GOLDM26DEC129000PE" misses and falls back to NSE and 15:30. For a
+    STAMPING caller that fallback is permissive, which is what
+    `session_end_for` documents. For a SKIPPING caller it is the opposite: it
+    would have thrown away every MCX evening mark from 15:30 onwards, which
+    is most of this book. Hence `symbol` here means the root.
+
+    UNKNOWN IS NOT OUTSIDE. A day the calendar cannot answer for returns
+    False, matching `remember`: an archive that silently stops recording at
+    the end of the calendar's span is a worse failure than a stale row, and
+    `captured_at` keeps the row identifiable either way.
+
+    AND IT ANSWERS FOR THE INSTANT, NOT THE DAY. A mark taken at 01:11 is
+    "not after 23:55" on its own date, which is how five frozen copies of a
+    4,050 print got into the post-exit corpus after MCX had shut. The
+    before-open half is what catches them.
+    """
+    try:
+        if market_was_open(symbol, when.date()) is False:
+            return True
+        if is_before_open(when, symbol):
+            return True
+        return is_after_close(when, symbol)
+    except Exception:
+        return False
+
+
 def atm_strikes(strikes: list[float], spot: float,
                 each_side: int = STRIKES_EACH_SIDE) -> list[float]:
     """The strikes within `each_side` of the money, nearest first.
