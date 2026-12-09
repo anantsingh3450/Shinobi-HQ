@@ -214,11 +214,15 @@ def test_the_target_does_not_depend_on_what_day_it_is_read_on():
     answer = bot._adaptive_premium_target(
         14.55, 279.40, 1.307142857142862, "strat-rangefade-mcx-v1",
         "NATURALGAS", True, filled)
-    #: 16.73 until 2026-12-09, when the MCX square-off moved from 23:15 to
-    #: 23:40 and this position gained 25 minutes of runway. The target is
-    #: sqrt-damped, so +25 minutes on 765 is +0.23% on the target. Recomputed,
-    #: not adjusted to taste.
-    assert round(answer, 2) == 16.77
+    #: 16.73 until 2026-12-09, then 16.77 when the MCX square-off moved from
+    #: 23:15 to 23:40 and this position gained 25 minutes of runway (the target
+    #: is sqrt-damped, so +25 minutes on 765 is +0.23%). Then 15.83 the same
+    #: day, when the runway stopped being counted in five-minute bars while the
+    #: ATR it multiplies is a fifteen-minute ATR - see
+    #: AutonomousTradingBot._target_bar_minutes. Recomputed each time, never
+    #: adjusted to taste. WHAT THIS TEST ASSERTS IS UNCHANGED: the answer is a
+    #: property of the session the position was filled in.
+    assert round(answer, 2) == 15.83
 
 # ============================ nobody keeps their own copy of the time
 EXTENDED = dt.date(2026, 12, 9)         # inside the extended MCX window
@@ -330,13 +334,26 @@ def test_the_lab_sizes_its_runway_from_production():
     `sweep_lab._bars_left` held `(23, 15)`. Left alone it would have modelled
     every MCX exit at 23:15 while the engine ran to 23:40, sizing each swept
     target from a session 25 minutes shorter than the one the trade actually
-    ran in - 9 bars of runway at 22:30 instead of 14.
+    ran in.
+
+    IT HELD A SECOND COPY, FOUND 2026-12-09: `5 if is_mcx else 15`, the bar
+    length. That one was wrong in production too - a fifteen-minute ATR over
+    five-minute bars - so both now come from the bot. The numbers below are a
+    third of what they were (14 bars at 22:30 became 4.67) because the bars are
+    three times longer, which is the whole point of asking rather than copying.
     """
     import sweep_lab
 
     at_2230 = dt.datetime(2026, 12, 9, 22, 30)
-    assert sweep_lab._bars_left(at_2230, "GOLDM") == 14.0
-    assert sweep_lab._bars_left(dt.datetime(2027, 4, 1, 22, 30), "GOLDM") == 9.0
+    #: On the CLASS, not this file's SimpleNamespace stub: the bar
+    #: length is a class constant and the stub carries only what
+    #: _square_off_time needs. Same call shape sweep_lab uses.
+    minutes = Bot._target_bar_minutes(Bot, True)
+    assert minutes == 15
+    #: 23:40 - 22:30 = 70 minutes of runway in the extended season.
+    assert sweep_lab._bars_left(at_2230, "GOLDM") == 70 / 15
+    #: and 23:15 - 22:30 = 45 once it lapses.
+    assert sweep_lab._bars_left(dt.datetime(2027, 4, 1, 22, 30), "GOLDM") == 3.0
     hour, minute = Bot._square_off_time(_bot(EXTENDED), True, EXTENDED)
-    assert sweep_lab._bars_left(at_2230, "GOLDM") == \
-        ((hour * 60 + minute) - (22 * 60 + 30)) / 5
+    assert sweep_lab._bars_left(at_2230, "GOLDM") == (
+        ((hour * 60 + minute) - (22 * 60 + 30)) / minutes)

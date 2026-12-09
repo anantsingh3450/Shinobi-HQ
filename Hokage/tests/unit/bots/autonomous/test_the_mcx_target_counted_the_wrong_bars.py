@@ -1,41 +1,48 @@
-"""A fifteen-minute ATR divided into five-minute bars, and why it is still there.
+"""A fifteen-minute ATR divided into five-minute bars, found and corrected.
 
 `_adaptive_premium_target` sizes the target from `atr * sqrt(bars_left)`. The
 ATR is a FIFTEEN-minute ATR - every intraday fetch in the live path asks for
 `CandleInterval.FIFTEEN_MINUTES` and this bot never requests five-minute
 candles - but the runway to the square-off was counted in five-minute bars on
-MCX. So `sqrt(bars_left)` is sqrt(3) too large and every MCX target sits
-further out than its own formula intends. The index branch was always right.
+MCX. So `sqrt(bars_left)` was sqrt(3) too large and every MCX target sat
+further out than its own formula intended. The index branch was always right,
+and `_INTRADAY_LOOKBACK_DAYS` had the number next door the whole time: "58
+[bars] on MCX" is 870 minutes over 15.
 
-MEASURED 2026-12-09, by replaying all 35 recorded MCX targets in
-`position_marks` against the real 14-period ATR at each instant:
+MEASURED FIRST, by replaying all 35 recorded MCX targets in `position_marks`
+against the real 14-period ATR rebuilt at each instant:
 
-    20 of 35 would move, EVERY ONE of them NATURALGAS or SILVERM, where the
-    premium is small next to atr x sqrt(bars) so the adaptive term beats the
-    1.5x-risk floor. Widest: gas 26NOV315CE, 2026-11-13, +17.4% -> +10.0%.
+    20 of 35 targets would move - EVERY ONE of them NATURALGAS or SILVERM,
+    where the premium is small next to atr x sqrt(bars) so the adaptive term
+    beats the 1.5x-risk floor. Widest: gas 26NOV315CE, 2026-11-13,
+    +17.4% -> +10.0%.
 
     0 of 14 GOLDM targets move. On gold the FLOOR bound every single time, so
-    the only live MCX asset has never seen this bug.
+    the only live MCX asset never saw this bug.
 
-IT IS NOT FIXED HERE, AND THAT IS THE DECISION THIS FILE RECORDS. Correcting
-it is not free. The NATURALGAS 280 CE of 2026-11-06 is the one MCX trade whose
-target fired at a level the adaptive term set rather than the floor:
+THE PRICE WAS PUT TO HIM BEFORE IT WAS PAID, because the ledger says the
+correction is not free. exit_lab: TARGET HIT is 35 of 137 exits and +96,616
+net, the most profitable mechanism in the book, and MCX target rates (GOLDM
+21%, gas 24%, crude 27%, silver 37%) are HIGHER than the index ones (SENSEX
+14%, BANKNIFTY 20%, NIFTY 25%) - the MCX target was reachable, not unreachable.
+The NATURALGAS 280 CE of 2026-11-06 is the one MCX trade whose target fired at
+a level the adaptive term set rather than the floor:
 
-    target as it runs  16.77   sold at 16.65 for +2,625
-    target corrected   15.83   would have fired at about +1,600
+    target as it ran    16.77    sold at 16.65 for +2,625
+    target corrected    15.83    would have fired at about +1,600
 
 - 1,025 less, on the single trade in the book that can speak to it. A nearer
-target takes profit sooner: more hits, each smaller. Which way that lands on
-NET is unmeasured, and exit_lab measures target rate tracking net across the
-whole book. That makes it exit geometry, which is the commander's call, not a
-typo anyone may quietly correct. Both affected assets are parked, so there is
-no urgency that would justify shipping it unmeasured.
+target takes profit sooner: more hits, each smaller, and which way that lands
+on NET is still unmeasured.
 
-WHAT DID SHIP is the shape: one method owns the number, its docstring carries
-the measurement, and `sweep_lab._bars_left` asks that method instead of
-holding a second copy - so when he says the word, the fix is one line and the
-labs follow in the same edit. These tests pin the defect's CURRENT value on
-purpose. If one fails, read `_target_bar_minutes` before changing it back.
+CORRECTED 2026-12-09 ON HIS WORD, with that number in front of him. It is inert
+on today's book - gas parked 2026-11-14, silver on cost, gold floor-bound,
+index unchanged - so the first trade it touches is the first gas or silver
+trade after an unpark. RE-MEASURE IT THERE. Nothing here says the correction
+earns more, only that the formula now computes what it says.
+
+These tests pin the corrected value AND the cost, so neither can be quietly
+reverted and nobody has to rediscover the 1,025.
 """
 from __future__ import annotations
 
@@ -101,17 +108,37 @@ def _with_bar_minutes(bot, cell, when, minutes, is_mcx=True):
 
 
 # ================================================= the defect, pinned on purpose
-def test_the_mcx_bar_is_still_five_minutes():
-    """DELIBERATE. See the module docstring and `_target_bar_minutes`."""
-    bot = _bot()
-    assert bot._target_bar_minutes(True) == 5
-
-
-def test_the_index_bar_is_the_real_candle_length():
+def test_one_bar_is_fifteen_minutes_on_both_venues():
+    """The correction itself. Both venues are read on fifteen-minute candles,
+    so both count the runway in fifteen-minute bars."""
     from bots.autonomous.autonomous_bot import AutonomousTradingBot as Bot
 
     bot = _bot()
-    assert bot._target_bar_minutes(False) == Bot._CANDLE_INTERVAL_MINUTES == 15
+    assert bot._target_bar_minutes(True) == 15
+    assert bot._target_bar_minutes(False) == 15
+    assert bot._target_bar_minutes(True) == Bot._CANDLE_INTERVAL_MINUTES
+
+
+def test_the_bar_length_does_not_branch_on_the_venue():
+    """It did, and that was the whole bug. AST, so the docstring's own
+    `5 if is_mcx else 15` cannot satisfy or trip this."""
+    tree = ast.parse(BOT.read_text(encoding="utf-8"))
+    fn = next(n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef)
+              and n.name == "_target_bar_minutes")
+    assert not [n for n in ast.walk(fn) if isinstance(n, ast.If)], \
+        "the bar length branches again"
+    assert not [n for n in ast.walk(fn) if isinstance(n, ast.Constant)
+                and n.value == 5], "the five is back"
+
+
+def test_the_mcx_runway_is_a_third_of_what_it_was():
+    """The consequence as arithmetic rather than as a target: GOLDM filled at
+    17:15 against a 23:40 square-off has 385 minutes left, which is 77 bars at
+    five minutes and 25.67 at fifteen."""
+    bot = _bot()
+    left = 385
+    assert left / bot._target_bar_minutes(True) < left / 5.0
+    assert abs(left / bot._target_bar_minutes(True) - 25.666666) < 1e-5
 
 
 def test_the_target_reads_the_bar_size_from_that_one_method():
@@ -130,10 +157,10 @@ def test_the_target_reads_the_bar_size_from_that_one_method():
     assert "_target_bar_minutes" in called, ast.dump(assigns[0].value)
 
 
-def test_the_measurement_lives_with_the_defect():
-    """A number in a commit message is a number nobody reads twice. The two
-    figures that decide this must be in the docstring of the method that
-    would change."""
+def test_the_measurement_lives_with_the_method():
+    """A number in a commit message is a number nobody reads twice. The figures
+    that decided this must be in the docstring of the method that changed, so
+    the next reader sees the price that was paid."""
     from bots.autonomous.autonomous_bot import AutonomousTradingBot as Bot
 
     doc = Bot._target_bar_minutes.__doc__ or ""
@@ -141,6 +168,7 @@ def test_the_measurement_lives_with_the_defect():
     assert "0 of 14 GOLDM" in doc
     assert "1,025" in doc
     assert "_CANDLE_INTERVAL_MINUTES" in doc
+    assert "UNMEASURED" in doc, "the open question must stay stated"
 
 
 # ================================================= what the constant is for
@@ -163,14 +191,15 @@ def test_the_candle_length_matches_every_intraday_fetch():
 
 
 # ================================================= what correcting it would do
-def test_no_gold_target_would_move():
+def test_no_gold_target_moved():
     """0 of 14 in the ledger, and here the mechanism: the floor binds across
-    the whole evening, so gold never reaches the adaptive term at all."""
+    the whole evening, so gold never reaches the adaptive term at all. This is
+    why the correction is inert on the live book."""
     bot = _bot()
     for hour in (17, 18, 19, 20, 22, 23):
         when = dt.datetime(2026, 12, 7, hour, 31, tzinfo=IST)
         assert abs(_target(bot, GOLDM, when)
-                   - _with_bar_minutes(bot, GOLDM, when, 15)) < 1e-9, hour
+                   - _with_bar_minutes(bot, GOLDM, when, 5)) < 1e-9, hour
 
 
 def test_the_gold_target_is_the_floor_not_the_adaptive_term():
@@ -188,38 +217,47 @@ def test_the_gold_target_is_the_floor_not_the_adaptive_term():
     assert 0.16 < got < 0.17, got            # +16.5%, as the ledger recorded
 
 
-def test_a_gas_target_would_move_nearer():
+def test_the_gas_target_moved_nearer():
+    """The widest row in the replay: +17.4% under five-minute bars, +10.0%
+    now. Both pinned, so a revert is visible from this file alone."""
     bot = _bot()
     when = dt.datetime(2026, 11, 13, 11, 46, tzinfo=IST)
     now = _target(bot, GAS, when) / GAS["premium"] - 1.0
-    fixed = _with_bar_minutes(bot, GAS, when, 15) / GAS["premium"] - 1.0
-    assert 0.16 < now < 0.19, now
-    assert 0.09 < fixed < 0.11, fixed
+    before = _with_bar_minutes(bot, GAS, when, 5) / GAS["premium"] - 1.0
+    assert 0.09 < now < 0.11, now
+    assert 0.16 < before < 0.19, before
 
 
-def test_correcting_it_would_have_cost_the_one_trade_that_fired():
-    """THE REASON IT IS STILL HERE. 1250 units of gas, sold at 16.65 for
-    +2,625; the corrected target sits below that and below the dead 10%
-    number, so it would have fired earlier and for less."""
+def test_the_price_of_the_correction_stays_on_the_record():
+    """WHAT HE AGREED TO. 1250 units of gas, sold at 16.65 for +2,625; the
+    corrected target sits below that and below the dead 10% number, so the same
+    trade would have fired earlier and for about 1,025 less.
+
+    This is the one MCX trade in the ledger whose target fired at a level the
+    adaptive term set rather than the floor, so it is the only direct evidence
+    either way - and it points against the correction. Kept as a test so the
+    figure is not something anyone has to rediscover."""
     bot = _bot()
     when = dt.datetime(2026, 11, 6, 10, 31, 43, tzinfo=IST)
     now = _target(bot, FIRED, when)
-    fixed = _with_bar_minutes(bot, FIRED, when, 15)
-    assert now > 16.65 > fixed, (now, fixed)
-    assert fixed < FIRED["premium"] * 1.10, fixed
-    lost = 2625 - (fixed - FIRED["premium"]) * 1250
+    before = _with_bar_minutes(bot, FIRED, when, 5)
+    assert before > 16.65 > now, (before, now)
+    assert now < FIRED["premium"] * 1.10, now
+    lost = 2625 - (now - FIRED["premium"]) * 1250
     assert 900 < lost < 1150, lost
 
 
-def test_the_correction_would_never_push_a_target_further_out():
-    """Whatever he decides, the direction is nearer. Across the whole MCX
-    session, not at one convenient hour."""
+def test_the_correction_never_pushed_a_target_further_out():
+    """The direction, across the whole MCX session rather than at one
+    convenient hour: nearer or equal, never further. A target that moved OUT
+    would mean the arithmetic went the wrong way."""
     bot = _bot()
     for cell in (GOLDM, GAS, FIRED):
         for hour in range(9, 24):
             when = dt.datetime(2026, 12, 9, hour, 15, tzinfo=IST)
-            assert _with_bar_minutes(bot, cell, when, 15) \
-                <= _target(bot, cell, when) + 1e-9, (cell["under"], hour)
+            assert _target(bot, cell, when) \
+                <= _with_bar_minutes(bot, cell, when, 5) + 1e-9, \
+                (cell["under"], hour)
 
 
 # ================================================= the lab has no second copy

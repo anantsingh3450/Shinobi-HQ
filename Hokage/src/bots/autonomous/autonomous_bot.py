@@ -6122,19 +6122,22 @@ class AutonomousTradingBot:
     def _target_bar_minutes(self, is_mcx: bool) -> int:
         """How long the target formula treats one bar as being, in minutes.
 
-        KNOWN WRONG ON MCX. LEFT WRONG DELIBERATELY, PENDING THE COMMANDER'S
-        WORD, AND SINGLE-SITED SO THE FIX IS THIS METHOD AND NOTHING ELSE.
+        WAS WRONG ON MCX FROM THE START UNTIL 2026-12-09, and single-sited here
+        so that correcting it was one line. Kept documented because what the
+        correction changed is worth knowing, and because the direction it moves
+        net is still UNMEASURED.
 
-        THE DEFECT. `_adaptive_premium_target` multiplies the underlying's ATR
-        by `sqrt(bars_left)`, and that ATR is a FIFTEEN-minute ATR - see
-        `_CANDLE_INTERVAL_MINUTES` and `_get_atr_for_symbol`. Counting the
-        runway to the square-off in FIVE-minute bars therefore makes
-        `sqrt(bars_left)` sqrt(3) too large, and every MCX target sits further
-        out than its own formula intends. The index branch was always right.
+        THE DEFECT, AS IT RAN. `_adaptive_premium_target` multiplies the
+        underlying's ATR by `sqrt(bars_left)`, and that ATR is a FIFTEEN-minute
+        ATR - see `_CANDLE_INTERVAL_MINUTES` and `_get_atr_for_symbol`.
+        Counting the runway to the square-off in FIVE-minute bars made
+        `sqrt(bars_left)` sqrt(3) too large, so every MCX target sat further
+        out than its own formula intended. The index branch was always right,
+        and `_INTRADAY_LOOKBACK_DAYS` carried the right number next door the
+        whole time: "58 [bars] on MCX" is 870 minutes over 15.
 
-        WHAT IT HAS ACTUALLY COST, measured 2026-12-09 by replaying all 35
-        recorded MCX targets in `position_marks` against the real 14-period
-        ATR at each instant:
+        WHAT IT HAD COST, measured by replaying all 35 recorded MCX targets in
+        `position_marks` against the real 14-period ATR at each instant:
 
             20 of 35 would move. EVERY ONE of them NATURALGAS or SILVERM,
             where the premium is small next to atr x sqrt(bars) so the
@@ -6142,33 +6145,36 @@ class AutonomousTradingBot:
             on 2026-11-13, +17.4% -> +10.0%.
 
             0 of 14 GOLDM targets move. On gold the FLOOR bound every single
-            time, so the only live MCX asset has never once seen this bug.
+            time, so the only live MCX asset never once saw this bug.
 
-        WHY IT IS NOT SIMPLY FIXED. Correcting it is not free, and the ledger
-        says so. The NATURALGAS 280 CE of 2026-11-06 is the one MCX trade whose
-        target fired at a level the adaptive term set rather than the floor:
+        WHAT THE CORRECTION COSTS, STATED BEFORE IT WAS MADE. The NATURALGAS
+        280 CE of 2026-11-06 is the one MCX trade whose target fired at a level
+        the adaptive term set rather than the floor:
 
-            target as it runs   16.77   it sold at 16.65 for +2,625
+            target as it ran    16.77   it sold at 16.65 for +2,625
             target corrected    15.83   would have fired at +1,600
 
         - 1,025 less on the single trade in the book that can speak to it. A
         nearer target takes profit sooner: more hits, each smaller. Which way
-        that lands on NET is unmeasured, and `tools/research/exit_lab.py`
-        measures target rate tracking net across the whole book, so this is an
-        exit-geometry decision, not a typo. Exit geometry is the commander's.
+        that lands on NET is UNMEASURED and still is; `exit_lab` measures
+        target rate tracking net across the whole book, which is why this went
+        to the commander rather than being corrected quietly.
 
-        AND IT IS INERT TODAY. NATURALGAS was parked 2026-11-14 and SILVERM on
-        cost, so no live cell is affected: GOLDM is floor-bound and the index
-        branch is already correct. There is no urgency that would justify
-        shipping it unmeasured.
+        FIXED 2026-12-09 ON HIS WORD, with that number in front of him. He is
+        buying a formula that computes what it says, and paying for it in the
+        size of gas and silver winners.
 
-        THE FIX, WHEN HE SAYS SO, IS `return self._CANDLE_INTERVAL_MINUTES`.
-        `sweep_lab._bars_left` asks this method rather than holding a copy, so
-        the labs follow in the same edit - which is the whole reason this is a
+        IT IS INERT ON TODAY'S BOOK. NATURALGAS was parked 2026-11-14 and
+        SILVERM on cost, GOLDM is floor-bound, and the index branch never
+        moved - so the first trade this touches is the first gas or silver
+        trade after an unpark. RE-MEASURE IT THERE rather than assuming the
+        sign: nothing here says the correction earns more, only that the
+        formula is now honest.
+
+        `sweep_lab._bars_left` asks this method instead of holding a copy, so
+        the labs moved in the same edit. That is the whole reason this is a
         method and not a literal.
         """
-        if is_mcx:
-            return 5
         return self._CANDLE_INTERVAL_MINUTES
 
     def _adaptive_premium_target(
