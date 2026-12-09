@@ -243,14 +243,21 @@ def _bars_left(bar_date, symbol: str | None) -> float:
     """Bars remaining in the session, which is what makes the target adaptive:
     far away at the open, close at the bell."""
     is_mcx = bool(symbol) and symbol in _MCX_FUTURES
-    bar_minutes = 5 if is_mcx else 15
-    #: ASKED OF PRODUCTION, for the reason in `production_stop_atr` above: a
-    #: lab holding its own copy of a production constant eventually measures a
-    #: system that no longer exists. This held `(23, 15)` and would have gone
+    #: ASKED OF PRODUCTION, exactly like the square-off below. This held its
+    #: own `5 if is_mcx else 15`, so a lab and the engine could disagree about
+    #: the runway without either changing - and on 2026-12-09 the MCX value was
+    #: found to be WRONG in both (a fifteen-minute ATR over five-minute bars;
+    #: see AutonomousTradingBot._target_bar_minutes for the measurement and why
+    #: it is still there). Asking means the fix reaches the labs in one edit
+    #: instead of being a second thing to remember.
+    #: The same reasoning as `production_stop_atr` above: a lab holding its
+    #: own copy of a production constant eventually measures a system that no
+    #: longer exists. The square-off here held `(23, 15)` and would have gone
     #: on modelling MCX exits at 23:15 after the engine moved to 23:40 on
     #: 2026-12-09 - so every target in a sweep would have been sized from a
     #: shorter session than the one the trade actually ran in.
     Bot = _bot()
+    bar_minutes = Bot._target_bar_minutes(Bot, is_mcx)
     close_h, close_m = Bot._square_off_time(Bot, is_mcx, bar_date.date())
     minutes_left = (close_h - bar_date.hour) * 60 + (close_m - bar_date.minute)
     return max(0.0, minutes_left / bar_minutes)

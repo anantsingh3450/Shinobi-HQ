@@ -1704,6 +1704,18 @@ class AutonomousTradingBot:
     #: Hokage being structurally unable to size a trade every Monday morning.
     _INTRADAY_LOOKBACK_DAYS = 10
 
+    #: HOW LONG ONE CANDLE IS, IN MINUTES. The same on both venues: every
+    #: intraday fetch in the live path asks for `FIFTEEN_MINUTES` - the ATR,
+    #: the bias engine's series, the regime context, the volume fallback - and
+    #: this bot never requests five-minute candles at all. The only place in
+    #: `src` that names `CandleInterval.FIVE_MINUTES` is the historical
+    #: backtest engine's interval chooser. The comment above already carries
+    #: the same fact: "58 [bars] on MCX" is 870 minutes over 15.
+    #:
+    #: `_target_bar_minutes` is where this is NOT yet used, deliberately, and
+    #: why. Read that before changing either.
+    _CANDLE_INTERVAL_MINUTES = 15
+
     _VIX_PERCENTILE_BLOCK = 0.80
     _VIX_LOOKBACK_DAYS = 60
 
@@ -6107,6 +6119,58 @@ class AutonomousTradingBot:
             venue is not None and "mcx" in str(venue.venue_id).lower()
         )
 
+    def _target_bar_minutes(self, is_mcx: bool) -> int:
+        """How long the target formula treats one bar as being, in minutes.
+
+        KNOWN WRONG ON MCX. LEFT WRONG DELIBERATELY, PENDING THE COMMANDER'S
+        WORD, AND SINGLE-SITED SO THE FIX IS THIS METHOD AND NOTHING ELSE.
+
+        THE DEFECT. `_adaptive_premium_target` multiplies the underlying's ATR
+        by `sqrt(bars_left)`, and that ATR is a FIFTEEN-minute ATR - see
+        `_CANDLE_INTERVAL_MINUTES` and `_get_atr_for_symbol`. Counting the
+        runway to the square-off in FIVE-minute bars therefore makes
+        `sqrt(bars_left)` sqrt(3) too large, and every MCX target sits further
+        out than its own formula intends. The index branch was always right.
+
+        WHAT IT HAS ACTUALLY COST, measured 2026-12-09 by replaying all 35
+        recorded MCX targets in `position_marks` against the real 14-period
+        ATR at each instant:
+
+            20 of 35 would move. EVERY ONE of them NATURALGAS or SILVERM,
+            where the premium is small next to atr x sqrt(bars) so the
+            adaptive term beats the 1.5x-risk floor. Widest: gas 26NOV315CE
+            on 2026-11-13, +17.4% -> +10.0%.
+
+            0 of 14 GOLDM targets move. On gold the FLOOR bound every single
+            time, so the only live MCX asset has never once seen this bug.
+
+        WHY IT IS NOT SIMPLY FIXED. Correcting it is not free, and the ledger
+        says so. The NATURALGAS 280 CE of 2026-11-06 is the one MCX trade whose
+        target fired at a level the adaptive term set rather than the floor:
+
+            target as it runs   16.77   it sold at 16.65 for +2,625
+            target corrected    15.83   would have fired at +1,600
+
+        - 1,025 less on the single trade in the book that can speak to it. A
+        nearer target takes profit sooner: more hits, each smaller. Which way
+        that lands on NET is unmeasured, and `tools/research/exit_lab.py`
+        measures target rate tracking net across the whole book, so this is an
+        exit-geometry decision, not a typo. Exit geometry is the commander's.
+
+        AND IT IS INERT TODAY. NATURALGAS was parked 2026-11-14 and SILVERM on
+        cost, so no live cell is affected: GOLDM is floor-bound and the index
+        branch is already correct. There is no urgency that would justify
+        shipping it unmeasured.
+
+        THE FIX, WHEN HE SAYS SO, IS `return self._CANDLE_INTERVAL_MINUTES`.
+        `sweep_lab._bars_left` asks this method rather than holding a copy, so
+        the labs follow in the same edit - which is the whole reason this is a
+        method and not a literal.
+        """
+        if is_mcx:
+            return 5
+        return self._CANDLE_INTERVAL_MINUTES
+
     def _adaptive_premium_target(
         self,
         entry_premium: float,
@@ -6154,7 +6218,7 @@ class AutonomousTradingBot:
         import math
 
         now_ist = now_ist or self._now_ist()
-        bar_minutes = 5 if is_mcx else 15
+        bar_minutes = self._target_bar_minutes(is_mcx)
         # The runway to the SQUARE-OFF, which is what this has always meant
         # despite the name. On a special session the ordinary pair is badly
         # wrong: at 14:30 on 2026-11-08 an MCX position would be credited
