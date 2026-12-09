@@ -303,3 +303,157 @@ def build_plain_report(
     lines.append("")
     lines.append("Remember: this is paper money on real prices — practice, not real cash. 🧪")
     return "\n".join(lines)
+
+
+def _fmt_pct(v: float | None) -> str:
+    return "?" if v is None else f"{v:+.1f}%"
+
+
+def _fmt_size_pct(v: float | None) -> str:
+    """Unsigned, for a figure that is a magnitude.
+
+    "left on the table +4.2%" reads as a gain. Money given up and money
+    avoided are both sizes; only the net of the two carries a direction.
+    """
+    return "?" if v is None else f"{abs(v):.1f}%"
+
+
+def build_post_exit_report(
+    rows: list[dict[str, Any]],
+    day_label: str,
+    *,
+    now_iso: str | None = None,
+    unrecorded: int = 0,
+    follow_minutes: int = 120,
+) -> str:
+    """What each contract did AFTER Hokage sold it, in plain English.
+
+    Commander-asked, 2026-12-09: the three verdicts at day end, per trade,
+    with the money and the percentage. He reads this one, so it names the
+    instrument properly - this report used to call GOLDM "Goldm" on nearly
+    every trade it described, and GOLDM is Gold MINI.
+
+    THE VERDICT IS NOT RE-DERIVED HERE. It comes from
+    `hokage.memory.exit_verdict`, the one definition the research lab also
+    uses. A second copy of "EXIT COST US" in a report would be free to drift
+    from the one the measurements are built on.
+
+    IT MUST SAY WHAT IT CANNOT SEE. Three different silences read as "the
+    exits were fine" if they are not named: an exit with no quotes back, an
+    exit whose window is still open, and an exit missing from the corpus
+    altogether. Each gets a sentence.
+
+    Deterministic, like the rest of this module - no LLM anywhere near a
+    rupee figure.
+    """
+    from hokage.memory.exit_verdict import Verdict, summarise
+
+    s = summarise(rows)
+    lines = [f"WHAT HAPPENED AFTER HE SOLD - {day_label}", ""]
+
+    if not rows:
+        lines.append(
+            "No positions were closed today, so there is nothing to judge.")
+        if unrecorded:
+            lines.append("")
+            lines.append(
+                f"WARNING: {unrecorded} exit(s) today were never recorded for "
+                f"follow-up. That is a hole in the measurement, not a clean "
+                f"bill of health.")
+        return "\n".join(lines)
+
+    lines.append(
+        f"He kept quoting each contract for {follow_minutes} minutes after "
+        f"selling it. This is what it did next.")
+    lines.append("")
+    lines.append(f"  exits judged        {len(s['watched'])}")
+    lines.append(f"  EXIT COST US        {s['counts'][Verdict.COST]}")
+    lines.append(f"  EXIT SAVED US       {s['counts'][Verdict.SAVED]}")
+    lines.append(f"  NO DIFFERENCE       {s['counts'][Verdict.SAME]}")
+    if s["unwatched"]:
+        lines.append(f"  not watched         {s['unwatched']}"
+                     f"   <- no quotes came back; NOT a verdict")
+    if unrecorded:
+        lines.append(f"  never recorded      {unrecorded}"
+                     f"   <- missing from the corpus entirely")
+    lines.append("")
+
+    for n, (judged, row) in enumerate(zip(s["judged"], rows), start=1):
+        lines.append(f"{n}. {humanize_instrument(judged['contract'] or '')}")
+        exit_price = judged["exit_price"]
+        lines.append(f"   Sold at {_fmt_rupees(exit_price)} - "
+                     f"{explain_exit_reason(judged['exit_reason'])}")
+
+        if judged["verdict"] == Verdict.UNWATCHED:
+            still = (now_iso is not None
+                     and str(row.get("follow_until") or "") > now_iso)
+            lines.append(
+                "   NOT WATCHED YET - the window is still open, so the "
+                "aftermath is not in yet."
+                if still else
+                "   NOT WATCHED - no quote came back inside the window. That "
+                "is a gap in the measurement, not a good exit.")
+            lines.append("")
+            continue
+
+        money = judged["money"]
+        money_txt = ("" if money is None
+                     else f" ({_fmt_rupees(abs(money))})")
+        if judged["verdict"] == Verdict.COST:
+            lines.append(
+                f"   EXIT COST US: it went on to "
+                f"{_fmt_rupees(judged['high_after'])}, so "
+                f"{_fmt_rupees(abs(money)) if money is not None else 'money'} "
+                f"was left on the table ({_fmt_pct(judged['best_pct'])}).")
+        elif judged["verdict"] == Verdict.SAVED:
+            lines.append(
+                f"   EXIT SAVED US: it fell to "
+                f"{_fmt_rupees(judged['low_after'])}, so "
+                f"{_fmt_rupees(abs(money)) if money is not None else 'money'} "
+                f"of further loss was avoided "
+                f"({_fmt_pct(judged['worst_pct'])}).")
+        else:
+            lines.append(
+                f"   NO DIFFERENCE: it barely moved"
+                f"{money_txt} - best {_fmt_pct(judged['best_pct'])}, "
+                f"worst {_fmt_pct(judged['worst_pct'])}.")
+
+        # BOTH SIDES, ALWAYS. Without this, an EXIT SAVED US that also
+        # reached the abandoned target reads as a contradiction two lines
+        # later. The contract went both ways; say so once and the target and
+        # stop lines below make sense.
+        lines.append(
+            f"   Range after the exit: {_fmt_rupees(judged['low_after'])} "
+            f"to {_fmt_rupees(judged['high_after'])}.")
+        if judged["reached_target"] is True:
+            lines.append("   It DID reach the profit target we had abandoned.")
+        if judged["reached_stop"] is True:
+            lines.append("   It DID fall to the stop we got out above.")
+        lines.append("")
+
+    denom = (f" of the {_fmt_rupees(s['premium_sold'])} of premium sold"
+             if s["premium_sold"] else "")
+    lines.append("TOTAL")
+    lines.append(f"  left on the table      {_fmt_rupees(s['left_on_table'])}"
+                 f"   ({_fmt_size_pct(s['left_pct'])}{denom})")
+    lines.append(f"  further loss avoided   {_fmt_rupees(s['loss_avoided'])}"
+                 f"   ({_fmt_size_pct(s['avoided_pct'])})")
+    lines.append(f"  net                    {_fmt_rupees(s['net'])}"
+                 f"   ({_fmt_pct(s['net_pct'])})")
+    if s["money_unknown"]:
+        lines.append(f"  NOTE: {s['money_unknown']} judged exit(s) stored no "
+                     f"quantity, so no rupee figure could be computed for "
+                     f"them. They are in the counts above and in neither "
+                     f"total.")
+    lines.append("")
+    lines.append("WHAT THIS DOES NOT SAY")
+    lines.append("  It judges the EXIT, not the entry. A contract that kept "
+                 "climbing says the direction was right.")
+    lines.append("  The rupee figures assume the whole lot could have been "
+                 "sold at the single best or worst print in the window, "
+                 "which no real exit achieves.")
+    lines.append("  They do not charge theta, so 'it went back up' flatters "
+                 "holding on.")
+    lines.append("  Nothing here changes a stop or a target. Those are your "
+                 "constants and they need your word.")
+    return "\n".join(lines)

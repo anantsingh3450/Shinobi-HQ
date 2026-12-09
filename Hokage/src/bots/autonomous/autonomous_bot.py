@@ -254,6 +254,10 @@ class AutonomousTradingBot:
         )
         # Guards the once-a-day automatic MCX plain-language EOD report send.
         self._mcx_eod_report_sent_date = None
+        # Guards the once-a-day post-exit report - what each contract did
+        # AFTER he sold it. One send covering BOTH leagues, after the last
+        # square-off of the day.
+        self._post_exit_report_sent_date = None
 
         from bots.autonomous.committee import InvestmentCommittee, CommitteeLedger, CommitteePerformanceTracker
         self.committee = InvestmentCommittee(self._resolver)
@@ -1059,9 +1063,29 @@ class AutonomousTradingBot:
                                 logger.error(f"Failed to send EOD plain report: {exc}")
 
                 # MCX Arena's own evening plain-language report, sent once
-                # shortly after its 23:15 square-off (commander-approved
-                # 2026-07-18 plan: a second report for the commodity league).
-                if dt_time(23, 35) <= ist_time < dt_time(23, 59, 59):
+                # shortly after its square-off (commander-approved 2026-07-18
+                # plan: a second report for the commodity league).
+                #
+                # 23:35 WAS 23:15 PLUS TWENTY MINUTES, and the square-off
+                # moved to 23:40 on 2026-12-07 when the seasonal MCX close
+                # turned out to be 23:55. That left this window OPENING FIVE
+                # MINUTES BEFORE the positions were flat, so the recap could
+                # describe a day with a trade still running - a sentence
+                # written from a copy of a time that had since moved, which
+                # is what the square-off itself did for a week.
+                #
+                # FIVE MINUTES, NOT TWENTY, because the loop ticks every
+                # second: five is ample for the square-off fills to book and
+                # it keeps the send before midnight even on an ordinary MCX
+                # evening. Capped at 23:52 so the window is never squeezed
+                # shut against the 23:59:59 edge - a report that cannot fit
+                # in its own window would simply never go out.
+                _mcx_so_h, _mcx_so_m = self._square_off_time(
+                    True, ist_now.date())
+                _mcx_due = dt_time(
+                    *divmod(min(_mcx_so_h * 60 + _mcx_so_m + 5,
+                                23 * 60 + 52), 60))
+                if _mcx_due <= ist_time < dt_time(23, 59, 59):
                     if self._mcx_eod_report_sent_date != current_date_str:
                         self._mcx_eod_report_sent_date = current_date_str
                         if self._segment_shut_today("MCX"):
@@ -1081,6 +1105,57 @@ class AutonomousTradingBot:
                                 logger.info("Sent MCX Arena plain-language end-of-day report.")
                             except Exception as exc:
                                 logger.error(f"Failed to send MCX EOD plain report: {exc}")
+
+                # WHAT THE CONTRACTS DID AFTER HE SOLD THEM. Commander
+                # asked 2026-12-09: the three verdicts at day end, per trade,
+                # with the money and the percentage.
+                #
+                # ONE REPORT, BOTH LEAGUES, AND LAST. The follow-up window is
+                # two hours, so an index exit at 15:20 has no judgeable
+                # aftermath until about 17:20 - long after the 15:35 recap.
+                # Bolting it onto either plain-English report would have shown
+                # an empty aftermath for every index trade.
+                #
+                # THE HOUR IS ASKED FOR, NOT WRITTEN DOWN. It fires after the
+                # LAST square-off of the day, whichever league that is, plus
+                # ten minutes for the final fills to book. A remembered 23:50
+                # would be wrong on every special session - MCX closed at
+                # 15:30 on Sunday 2026-11-08 - and wrong again the next time
+                # the seasonal close moves. Both times come from
+                # `_square_off_time` for TODAY's date.
+                #
+                # A MISSED NIGHT IS LOST, not deferred. If Hokage is down at
+                # that minute the report does not go out, exactly like the
+                # two recaps; it will not fire the next day for yesterday,
+                # because a report labelled today must describe today.
+                if self._post_exit_report_sent_date != current_date_str:
+                    _nse_h, _nse_m = self._square_off_time(False, ist_now.date())
+                    _mcx_h, _mcx_m = self._square_off_time(True, ist_now.date())
+                    #: Capped at 23:52 for the same reason the MCX recap
+                    #: is: past midnight the IST date rolls and the guard
+                    #: would never match, so the report would never send.
+                    _due = min(max(_nse_h * 60 + _nse_m,
+                                   _mcx_h * 60 + _mcx_m) + 10,
+                               23 * 60 + 52)
+                    if (ist_time.hour * 60 + ist_time.minute) >= _due:
+                        self._post_exit_report_sent_date = current_date_str
+                        if (self._segment_shut_today("NSE")
+                                and self._segment_shut_today("MCX")):
+                            logger.info(
+                                "Skipping the post-exit report - %s",
+                                self._describe_today())
+                        else:
+                            try:
+                                post_exit = self.build_post_exit_report()
+                                if (self.telegram_bot
+                                        and self.telegram_bot.enabled):
+                                    self.telegram_bot.send_message(post_exit)
+                                logger.info(
+                                    "Sent the post-exit report: what each "
+                                    "contract did AFTER he sold it.")
+                            except Exception as exc:
+                                logger.error(
+                                    f"Failed to send the post-exit report: {exc}")
 
                 # Manage shadow sessions independently per exchange
                 for exchange in tracked_exchanges:
@@ -5120,6 +5195,83 @@ class AutonomousTradingBot:
                 f"for {int(qty_filled)} qty on paper. I'll manage the exit, or say /exit {underlying} to close it yourself."
             ),
         }
+
+    #: Both paper books, because a post-exit report that covers one league
+    #: is the "No trades today" sentence all over again - that was false on
+    #: 31 of 41 trading days because it spoke for the index book while MCX
+    #: traded for eight more hours.
+    _POST_EXIT_ACCOUNTS = ("paper", "paper_mcx")
+
+    def build_post_exit_report(self, title: str | None = None) -> str:
+        """What every contract sold today did AFTER Hokage sold it.
+
+        Commander-asked 2026-12-09: the three verdicts at day end, per trade,
+        with the money and the percentage, over Telegram.
+
+        ONE REPORT FOR BOTH LEAGUES, unlike the two plain-English recaps. The
+        follow-up window is two hours, so an index exit at 15:20 is only
+        judgeable from about 17:20 - well after the 15:35 recap has gone out.
+        Welding this onto that report would have shown him an empty aftermath
+        for every index trade.
+
+        IT COUNTS WHAT IS MISSING. `exit_followups` is the corpus, and for 26
+        days the corpus was also its own denominator: a dropped exit reported
+        as perfect coverage. So today's closed positions are counted from the
+        ledger - `positions`, never `trades` - and any exit with no follow-up
+        row at all is named as a hole rather than left out.
+        """
+        from bots.autonomous.plain_report import build_post_exit_report
+        from hokage.memory import exit_followup
+        from integrations.brokers.session_manager import KolkataTime
+
+        now_utc = datetime.now(timezone.utc)
+        now_ist = now_utc.astimezone(KolkataTime())
+        today = now_ist.strftime("%Y-%m-%d")
+        label = title or now_ist.strftime("%A, %d %b %Y")
+
+        rows = []
+        for row in exit_followup.followups():
+            try:
+                when = datetime.fromisoformat(str(row["exited_at"]))
+            except Exception:
+                continue
+            if when.astimezone(KolkataTime()).strftime("%Y-%m-%d") == today:
+                rows.append(row)
+        rows.sort(key=lambda r: str(r["exited_at"]))
+
+        # Exits the recorder never saw. Phantoms excluded by the TAG and not
+        # by the date: all 292 are from July and out of range here anyway,
+        # but a second cascade would land inside today and read as a pile of
+        # exits that went unrecorded.
+        seen = {str(r["contract"]).upper() for r in rows}
+        unrecorded = 0
+        for account_id in self._POST_EXIT_ACCOUNTS:
+            try:
+                account = self.orchestrator.portfolio_store.load_account(
+                    account_id)
+            except Exception:
+                continue
+            for pos in account.positions.values():
+                if getattr(pos.status, "value", str(pos.status)) != "CLOSED":
+                    continue
+                if str(getattr(pos, "failure_reason", "") or "").startswith(
+                        "PHANTOM"):
+                    continue
+                closed_at = getattr(pos, "closed_at", None)
+                if closed_at is None:
+                    continue
+                try:
+                    ist = closed_at.astimezone(KolkataTime())
+                except Exception:
+                    continue
+                if ist.strftime("%Y-%m-%d") != today:
+                    continue
+                if str(pos.market).upper() not in seen:
+                    unrecorded += 1
+
+        return build_post_exit_report(
+            rows, label, now_iso=now_utc.isoformat(), unrecorded=unrecorded,
+            follow_minutes=exit_followup.FOLLOW_MINUTES)
 
     def build_eod_plain_report(self, account_id: str = "paper", venue_id: str | None = None, title: str | None = None, league: str = "Hokage", also_running: str = "") -> str:
         """A plain-English recap of today's trades a non-trader can follow.

@@ -60,73 +60,21 @@ if str(ROOT / "src") not in sys.path:
     sys.path.insert(0, str(ROOT / "src"))
 
 from hokage.memory import exit_followup  # noqa: E402
+from hokage.memory import exit_verdict  # noqa: E402
 from hokage.memory.resolver import brain_root  # noqa: E402
 
-#: A move smaller than this, either way, is noise rather than a verdict.
-#: Expressed against the EXIT price so it scales with the premium, and set at
-#: the measured GOLDM round trip (0.47%) because a difference smaller than
-#: the cost of acting on it is not a difference worth a verdict.
-MATERIAL_PCT = 0.5
-
-
-def _pct(a: float, b: float) -> float:
-    return ((a - b) / b * 100.0) if b else 0.0
-
-
-class Verdict:
-    SAVED = "EXIT SAVED US"
-    COST = "EXIT COST US"
-    SAME = "NO DIFFERENCE"
-    UNWATCHED = "NOT WATCHED"
-
-
-def judge(row: dict) -> dict:
-    """One exit, judged on its aftermath. Pure: no clock, no database."""
-    marks = row.get("observations") or []
-    exit_price = float(row.get("exit_price") or 0.0)
-    out = {
-        "position_id": row.get("position_id"),
-        "contract": row.get("contract"),
-        "underlying": row.get("underlying"),
-        "strategy_id": row.get("strategy_id"),
-        "exit_reason": row.get("exit_reason"),
-        "exit_price": exit_price,
-        "target_price": row.get("target_price"),
-        "stop_price": row.get("stop_price"),
-        "gross_pnl": row.get("gross_pnl"),
-        "marks": len(marks),
-        "high_after": None, "low_after": None,
-        "best_pct": None, "worst_pct": None,
-        "reached_target": None, "reached_stop": None,
-        "verdict": Verdict.UNWATCHED,
-    }
-    prices = [float(m["last_price"]) for m in marks
-              if m.get("last_price") is not None]
-    if not prices or exit_price <= 0:
-        return out
-
-    high, low = max(prices), min(prices)
-    out["high_after"], out["low_after"] = high, low
-    out["best_pct"] = _pct(high, exit_price)
-    out["worst_pct"] = _pct(low, exit_price)
-
-    target = row.get("target_price")
-    stop = row.get("stop_price")
-    # The position was LONG the option in every case - the mandate is
-    # options buying - so "target" is above and "stop" below.
-    if target:
-        out["reached_target"] = high >= float(target)
-    if stop:
-        out["reached_stop"] = low <= float(stop)
-
-    up, down = out["best_pct"], -out["worst_pct"]
-    if up < MATERIAL_PCT and down < MATERIAL_PCT:
-        out["verdict"] = Verdict.SAME
-    elif up >= down:
-        out["verdict"] = Verdict.COST
-    else:
-        out["verdict"] = Verdict.SAVED
-    return out
+# THE VERDICT IS NOT DEFINED HERE ANY MORE.
+#
+# It moved to `hokage.memory.exit_verdict` on 2026-12-09, when the commander
+# asked for the same three verdicts in the nightly Telegram report. The
+# trading loop cannot import a research tool, and a second copy of the rule
+# would be two definitions of "EXIT COST US" free to drift - the shape that
+# had four files holding their own MCX close and the square-off disagreeing
+# with the real bell for a week. One definition, imported by both.
+MATERIAL_PCT = exit_verdict.MATERIAL_PCT
+Verdict = exit_verdict.Verdict
+_pct = exit_verdict.pct
+judge = exit_verdict.judge
 
 
 def exits_the_recorder_never_saw() -> dict:

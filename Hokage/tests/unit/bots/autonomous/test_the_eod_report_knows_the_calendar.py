@@ -40,7 +40,13 @@ BEYOND = dt.date(2027, 3, 2)            # a Tuesday outside the calendar's data
 
 #: The two windows, inside the spans the loop actually tests for.
 EQUITY_WINDOW = dt.time(15, 40)
-MCX_WINDOW = dt.time(23, 40)
+#: AFTER the MCX square-off, not on it. This was 23:40, which stopped being
+#: inside the recap's window on 2026-12-09: the window used to be the literal
+#: 23:35 (= the old 23:15 square-off plus twenty minutes) and is now derived
+#: from whatever today's square-off actually is, plus five. 23:40 is the
+#: minute the positions go flat on an ordinary evening - a recap written then
+#: could describe a trade that is still running.
+MCX_WINDOW = dt.time(23, 46)
 
 
 class _FrozenClock:
@@ -86,6 +92,8 @@ def _bot(day: dt.date, at: dt.time, monkeypatch):
         gatekeeper_state=None,
         _eod_report_sent_date=None,
         _mcx_eod_report_sent_date=None,
+        _post_exit_report_sent_date=None,
+        build_post_exit_report=MagicMock(return_value="post-exit body"),
         _now_ist=lambda: moment,
         build_eod_plain_report=MagicMock(return_value="report body"),
     )
@@ -99,7 +107,29 @@ def _bot(day: dt.date, at: dt.time, monkeypatch):
     # unbound method raised inside the report's own try, which swallowed it
     # and sent nothing at all.
     bot._mcx_close_label = lambda: Bot._mcx_close_label(bot)
+    # THE REAL SQUARE-OFF, not a stubbed hour. Both evening sends now derive
+    # their window from it: 23:35 was 23:15 plus twenty minutes written down,
+    # and when the square-off moved to 23:40 that window opened BEFORE the
+    # positions were flat. A SimpleNamespace without this attribute raised
+    # inside the loop's own try, which swallowed it and sent nothing - which
+    # is exactly how these four tests found the omission.
+    bot._SQUARE_OFF_BUFFER_MIN = Bot._SQUARE_OFF_BUFFER_MIN
+    bot._square_off_time = (
+        lambda is_mcx, day=None: Bot._square_off_time(bot, is_mcx, day))
     return bot, telegram, stop, Bot
+
+
+def _sent(telegram) -> list[str]:
+    """Every message this tick actually pushed.
+
+    `assert_called_once_with` was right while there were two reports. Since
+    2026-12-09 a THIRD send shares these ticks - the post-exit note, which
+    covers both leagues and fires after the last square-off - so a tick can
+    legitimately carry two messages. These tests are about the CALENDAR
+    gating of the plain-English recaps, so they ask whether the recap went
+    out exactly once, not whether it was the only thing Hokage said.
+    """
+    return [c.args[0] for c in telegram.send_message.call_args_list]
 
 
 def _run(day, at, monkeypatch):
@@ -158,7 +188,7 @@ def test_the_equity_report_still_arrives_on_a_trading_day(monkeypatch):
     """The other half of the proof. Without this, deleting the sender outright
     would pass every test above."""
     telegram, bot = _run(MONDAY, EQUITY_WINDOW, monkeypatch)
-    telegram.send_message.assert_called_once_with("report body")
+    assert _sent(telegram).count("report body") == 1
 
 
 def test_a_skipped_equity_report_still_counts_as_done(monkeypatch):
@@ -173,10 +203,20 @@ def test_both_reports_arrive_on_the_muhurat_sunday(monkeypatch):
     answering first. 2026-11-08 is a Sunday with a live session; a gate that
     reads it off the weekday suppresses a report about real trades."""
     telegram, _ = _run(MUHURAT, EQUITY_WINDOW, monkeypatch)
-    telegram.send_message.assert_called_once_with("report body")
+    # BOTH recaps, in the same window, and that is the fix rather than a
+    # surprise. MCX's special Sunday session ENDS AT 15:30, so its square-off
+    # is 15:15 and its recap is due at 15:20 - in the afternoon, with the
+    # session over. Until 2026-12-09 that recap carried the literal 23:35, so
+    # on this day it went out eight hours after MCX had shut. Deriving the
+    # window from the day's own square-off is what moved it.
+    assert _sent(telegram).count("report body") == 2, (
+        "on a special Sunday session both leagues close in the afternoon, so "
+        "both recaps are due there")
 
     telegram, _ = _run(MUHURAT, MCX_WINDOW, monkeypatch)
-    telegram.send_message.assert_called_once_with("report body")
+    # Late evening on the same day: the commodity recap is still due (its
+    # window stays open until midnight) and the equity one is long past.
+    assert _sent(telegram).count("report body") == 1
 
 
 # ===================================================== the MCX report, 23:35
@@ -191,12 +231,12 @@ def test_the_mcx_report_still_arrives_on_dussehra(monkeypatch):
     day, MCX traded from 17:00, and that evening window is the only one
     SessionShift has. Suppressing this report would hide a real session."""
     telegram, bot = _run(DUSSEHRA, MCX_WINDOW, monkeypatch)
-    telegram.send_message.assert_called_once_with("report body")
+    assert _sent(telegram).count("report body") == 1
 
 
 def test_the_mcx_report_still_arrives_on_a_trading_day(monkeypatch):
     telegram, bot = _run(MONDAY, MCX_WINDOW, monkeypatch)
-    telegram.send_message.assert_called_once_with("report body")
+    assert _sent(telegram).count("report body") == 1
 
 
 # ====================================================== how it is written
@@ -228,7 +268,15 @@ def test_the_guard_does_not_short_circuit_the_tick():
     # shut, since a holiday closes one league and not both. That is a second
     # mention of MCX in the index block and not a second gate, so the count
     # has to be taken per block to keep meaning what it meant.
-    equity, mcx = block.split("# MCX Arena's own evening plain-language")
+    # THREE BLOCKS NOW, not two. The post-exit note was added 2026-12-09 and
+    # it gates on BOTH leagues on purpose - it covers both books - so folding
+    # it into the MCX block would make the count below read as the commodity
+    # report being gated by the equity calendar.
+    equity, rest = block.split("# MCX Arena's own evening plain-language")
+    mcx, post_exit = rest.split("# WHAT THE CONTRACTS DID AFTER HE SOLD THEM")
+    assert post_exit.count('_segment_shut_today("NSE")') == 1
+    assert post_exit.count('_segment_shut_today("MCX")') == 1, (
+        "the post-exit note is skipped only when BOTH leagues were shut")
     assert equity.count('_segment_shut_today("NSE")') == 1
     assert mcx.count('_segment_shut_today("MCX")') == 1, (
         "the MCX report must gate on its own league exactly once")
