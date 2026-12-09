@@ -117,7 +117,12 @@ def test_both_sides_of_the_range_are_printed():
         [_row(exit_price=100.0, qty=10.0, marks=(70.0, 130.0), target=120.0)],
         "day")
     assert "Range after the exit" in text
-    assert "It DID reach the profit target we had abandoned." in text
+    # THE LEVEL, NOT THE GEOMETRY. "the stop we got out above" was false on
+    # the very first sample sent to him: an underlying thesis stop had closed
+    # a contract at 12.25 with the premium stop at 12.49, so the exit was
+    # already below it. A printed level is checkable.
+    assert "It DID go on to reach the profit target we gave up on" in text
+    assert "120" in text, "the target level itself must be printed"
 
 
 # =========================================== totals, with a real denominator
@@ -345,3 +350,54 @@ def test_the_recap_opens_five_minutes_after_the_square_off(square_off,
     minutes is ample because the loop ticks every second."""
     minutes = min(square_off[0] * 60 + square_off[1] + 5, 23 * 60 + 52)
     assert divmod(minutes, 60) == expected
+
+
+def test_a_negative_net_puts_the_minus_outside_the_rupee_sign():
+    """The first sample printed "net ₹-432". Nobody writes it that way."""
+    from bots.autonomous.plain_report import _fmt_rupees
+    assert _fmt_rupees(-432) == "-₹432"
+    assert _fmt_rupees(-4.32) == "-₹4.32"
+    assert _fmt_rupees(432) == "₹432"
+
+
+def test_a_thesis_stop_is_not_described_as_an_index_move():
+    """Half this book is MCX. The sample said "the index moved the wrong way"
+    about NATURALGAS."""
+    from bots.autonomous.plain_report import explain_exit_reason
+    said = explain_exit_reason(
+        "Underlying Thesis Stop: NATURALGAS moved 1.90 against position")
+    assert "underlying moved the wrong way" in said
+    assert "index" not in said
+
+
+def test_a_level_already_passed_at_the_exit_is_not_claimed_as_news():
+    """`reached_stop` is low-after <= stop, which is TRIVIALLY true when the
+    exit was already below it - and a TRAIL_LOCK or an underlying thesis stop
+    often closes there. The first sample sent to him said "it DID fall to the
+    stop we got out above" about a contract sold at 12.25 with the stop at
+    12.49.
+
+    The same trap the other way: a TARGET_HIT exit has reached its target by
+    definition, so claiming it "went on to reach the target we gave up on" is
+    nonsense about a target that was just banked.
+    """
+    below_its_stop = build_post_exit_report(
+        [_row(exit_price=12.25, qty=1250.0, marks=(11.85, 12.80),
+              stop=12.4925)], "day")
+    assert "stop we got out above" not in below_its_stop
+    assert "Range after the exit" in below_its_stop, "the range always prints"
+
+    at_its_target = build_post_exit_report(
+        [_row(exit_price=120.0, qty=10.0, marks=(125.0,), target=119.0,
+              reason="TARGET_HIT")], "day")
+    assert "target we gave up on" not in at_its_target
+
+
+def test_a_level_crossed_only_after_the_exit_is_reported():
+    """Sold at 100 above a stop of 85, then it fell to 80. That is the whole
+    point of watching."""
+    text = build_post_exit_report(
+        [_row(exit_price=100.0, qty=10.0, marks=(80.0, 101.0), stop=85.0)],
+        "day")
+    assert "It DID go on to fall to the stop we got out above" in text
+    assert "85" in text

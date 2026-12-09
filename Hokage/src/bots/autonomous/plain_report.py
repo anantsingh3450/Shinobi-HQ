@@ -72,7 +72,12 @@ def explain_exit_reason(reason: str | None) -> str:
     if "profit_lock" in r or "trail_lock" in r:
         return "the profit was locked in before it could slip away"
     if "thesis stop" in r or "thesis_stop" in r:
-        return "the index moved the wrong way, so the loss was cut early to protect the money"
+        # NOT "the index". Half this book is MCX - gold, silver, crude,
+        # natural gas - and the thesis stop fires on whatever the option is
+        # written on. The sample sent on 2026-12-09 said "the index moved the
+        # wrong way" about NATURALGAS.
+        return ("the underlying moved the wrong way, so the loss was cut "
+                "early to protect the money")
     if "backstop" in r or "stop-loss" in r or "stop_loss" in r:
         return "the option lost too much value, so it was cut to stop the bleeding"
     if "instant-exit" in r or "hard sell" in r or "manual" in r:
@@ -83,7 +88,13 @@ def explain_exit_reason(reason: str | None) -> str:
 
 
 def _fmt_rupees(v: float) -> str:
-    return f"₹{v:,.0f}" if abs(v) >= 100 else f"₹{v:,.2f}"
+    """THE SIGN GOES OUTSIDE THE SYMBOL. Every caller in this module had
+    always passed abs(), so the negative branch was never reached until the
+    post-exit report printed a net of "₹-432" on 2026-12-09. Nobody writes a
+    rupee figure that way."""
+    sign = "-" if v < 0 else ""
+    v = abs(v)
+    return f"{sign}₹{v:,.0f}" if v >= 100 else f"{sign}₹{v:,.2f}"
 
 
 def build_plain_report(
@@ -425,10 +436,29 @@ def build_post_exit_report(
         lines.append(
             f"   Range after the exit: {_fmt_rupees(judged['low_after'])} "
             f"to {_fmt_rupees(judged['high_after'])}.")
-        if judged["reached_target"] is True:
-            lines.append("   It DID reach the profit target we had abandoned.")
-        if judged["reached_stop"] is True:
-            lines.append("   It DID fall to the stop we got out above.")
+        # THE LEVEL, AND NO CLAIM ABOUT WHICH SIDE WE LEFT FROM. "the stop we
+        # got out above" was false on the very first sample: an underlying
+        # thesis stop had closed a contract at 12.25 with the premium stop at
+        # 12.49, so the exit was already BELOW it. Stating the level is
+        # checkable; narrating the geometry was not.
+        #
+        # AND ONLY WHEN THE LEVEL WAS NOT ALREADY THERE. `reached_target` is
+        # high-after >= target, which is TRIVIALLY true for a TARGET_HIT exit
+        # - it says "it DID reach the target we gave up on" about a target we
+        # had just banked. Same the other way: a TRAIL_LOCK or an underlying
+        # thesis stop often closes BELOW the premium stop, so "it traded down
+        # to the stop" was already true at the exit. Both lines earn their
+        # place only when the exit happened on the near side of the level.
+        target = judged["target_price"]
+        stop = judged["stop_price"]
+        if judged["reached_target"] is True and exit_price < float(target):
+            lines.append(
+                f"   It DID go on to reach the profit target we gave up on "
+                f"({_fmt_rupees(float(target))}).")
+        if judged["reached_stop"] is True and exit_price > float(stop):
+            lines.append(
+                f"   It DID go on to fall to the stop we got out above "
+                f"({_fmt_rupees(float(stop))}).")
         lines.append("")
 
     denom = (f" of the {_fmt_rupees(s['premium_sold'])} of premium sold"
