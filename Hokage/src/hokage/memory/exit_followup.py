@@ -19,9 +19,19 @@ WHY ITS OWN TABLES AND NOT `option_chain`. That table is keyed by underlying
 plus strike plus option type plus expiry date, and captures a band around the
 money. A held contract drifts out of that band, and reconstructing its
 tradingsymbol from the parts is a parsing problem with an expiry lookup
-inside it. These tables key by the position and store the tradingsymbol that
-the venue actually filled, so the follow-up quote is a direct lookup with
-nothing inferred.
+inside it. These tables store the tradingsymbol that the venue actually
+filled, so the follow-up quote is a direct lookup with nothing inferred.
+
+WHAT `position_id` MUST BE, AND WHAT IT WAS. It is the PRIMARY KEY and the
+write is INSERT OR IGNORE, so this column alone decides what counts as two
+exits rather than one. For the first 26 days it held the CONTRACT, because
+the caller's `or` chain read a field VenuePosition does not have and fell
+through to the bare symbol without erroring. The cost was 2 of 9 exits
+dropped in silence - every SECOND exit of a strike the book re-entered,
+including GOLDM26DEC126000PE on 4 Dec at +4,030 net, the best exit of the
+whole live era. The caller now passes the entry's `decision_id`, falling back
+to `CONTRACT@minute`. Anything that identifies the POSITION belongs here;
+the contract does not.
 
 IT LIVES IN candles.db, beside the other measurement corpora, NOT in
 hokage.db - that database reached 1.5 GB on telemetry once already.

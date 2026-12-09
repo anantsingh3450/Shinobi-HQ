@@ -133,7 +133,17 @@ def test_reaching_the_avoided_stop_is_recorded():
 
 
 # ====================================== the report cannot be a regret machine
-def _corpus(monkeypatch, rows, cover=None):
+def _corpus(monkeypatch, rows, cover=None, gap=None):
+    """A corpus in memory - and NO reach into the real brain.
+
+    The ledger cross-check is stubbed by default. Left live it would open the
+    commander's own hokage.db, so the report these tests read would change
+    with his trading. A measurement test that moves on its own measures
+    nothing.
+    """
+    monkeypatch.setattr(PEL, "exits_the_recorder_never_saw",
+                        lambda: gap or {"ledger_exits": 0, "unrecorded": 0,
+                                        "missing": [], "since": None})
     monkeypatch.setattr(PEL.exit_followup, "followups", lambda limit=None: rows)
     monkeypatch.setattr(PEL.exit_followup, "coverage",
                         lambda: cover or {
@@ -225,3 +235,58 @@ def test_the_materiality_floor_is_tied_to_a_measured_cost():
     on this book is GOLDM at 0.47%."""
     assert PEL.MATERIAL_PCT == pytest.approx(0.5, abs=0.05)
     assert "cheapest round trip" in SRC.read_text(encoding="utf-8")
+
+
+# ============== the corpus is not the denominator (added 2026-12-09)
+def test_the_report_counts_the_exits_it_never_saw(monkeypatch):
+    """GUARD 2, one layer up.
+
+    "Not looking is not a verdict" was enforced only for a recorded exit
+    with no marks. An exit the RECORDER dropped was invisible: every rate
+    divides by the corpus, so a half-seen book reports perfect coverage. It
+    did - for 26 days the follow-up key was the contract, INSERT OR IGNORE
+    discarded the second exit of any re-entered strike, and this report said
+    7 while the ledger held 9.
+    """
+    rows = [_row(marks=(110.0,))]
+    _corpus(monkeypatch, rows, gap={
+        "ledger_exits": 9, "unrecorded": 2, "since": "2026-11-12",
+        "missing": [("2026-11-13T07:53:36", "NATURALGAS26NOV310CE", -1312.5),
+                    ("2026-12-04T13:13:41", "GOLDM26DEC126000PE", 4030.0)]})
+    text = PEL.report()
+    assert "exits in the LEDGER       9" in text
+    assert "NEVER RECORDED            2" in text
+    assert "GOLDM26DEC126000PE" in text, "name the exit that went missing"
+    assert "net +4,030" in text
+
+
+def test_a_fully_covered_corpus_says_so_out_loud(monkeypatch):
+    """Zero must be printed, not omitted. A line that only appears when
+    something is wrong reads as 'nothing is wrong' when the check itself has
+    broken."""
+    _corpus(monkeypatch, [_row(marks=(110.0,))],
+            gap={"ledger_exits": 9, "unrecorded": 0, "missing": [],
+                 "since": "2026-11-12"})
+    assert "NEVER RECORDED            0" in PEL.report()
+
+
+def test_an_unreadable_ledger_does_not_take_the_report_down():
+    """The cross-check is a cross-check. If hokage.db cannot be opened the
+    aftermath figures are still worth reading."""
+    import unittest.mock as mock
+
+    with mock.patch.object(PEL.exit_followup, "followups",
+                           side_effect=RuntimeError("no brain")):
+        gap = PEL.exits_the_recorder_never_saw()
+    assert gap == {"ledger_exits": 0, "unrecorded": 0, "missing": [],
+                   "since": None}
+
+
+def test_the_denominator_is_positions_not_trades():
+    """`trades` is the exit writer's dead table - 0 real entries ever - and
+    has produced three wrong answers already."""
+    body = SRC.read_text(encoding="utf-8")
+    fn = body[body.index("def exits_the_recorder_never_saw"):
+              body.index("def report(")]
+    assert "FROM positions" in fn
+    assert "FROM trades" not in fn

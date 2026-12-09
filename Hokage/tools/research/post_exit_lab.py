@@ -50,6 +50,7 @@ from __future__ import annotations
 import argparse
 import collections
 import datetime as dt
+import sqlite3
 import statistics
 import sys
 from pathlib import Path
@@ -59,6 +60,7 @@ if str(ROOT / "src") not in sys.path:
     sys.path.insert(0, str(ROOT / "src"))
 
 from hokage.memory import exit_followup  # noqa: E402
+from hokage.memory.resolver import brain_root  # noqa: E402
 
 #: A move smaller than this, either way, is noise rather than a verdict.
 #: Expressed against the EXIT price so it scales with the premium, and set at
@@ -127,6 +129,61 @@ def judge(row: dict) -> dict:
     return out
 
 
+def exits_the_recorder_never_saw() -> dict:
+    """How many real exits are missing from the corpus entirely.
+
+    THE DENOMINATOR CANNOT BE THE CORPUS. Every rate below divides by what
+    was recorded, so a recorder that drops an exit reports perfect coverage
+    of a book it only half saw. That is exactly what happened: for 26 days
+    the follow-up key was the CONTRACT, so the second exit of any re-entered
+    strike was discarded by INSERT OR IGNORE, and this report said "exits
+    recorded 7" while the ledger held 9. Two were gone, one of them the best
+    exit of the era (GOLDM26DEC126000PE, 4 Dec, +4,030 net).
+
+    So the denominator is `positions` - the real ledger, never `trades` -
+    counted from the first exit this corpus holds. Anything earlier is out of
+    reach by construction: an option's premium history dies with its
+    contract.
+
+    PHANTOMS ARE EXCLUDED BY THE TAG, not by the date. The 292 rows the
+    reduce-only runaway minted are all from July, so the scope above already
+    misses them - but a second cascade would land inside this window and read
+    as a pile of exits the recorder had failed to see. The tag is the filter.
+
+    Returns zeros rather than raising if the ledger cannot be read: a missing
+    cross-check must not take the whole report down with it.
+    """
+    out = {"ledger_exits": 0, "unrecorded": 0, "missing": [], "since": None}
+    try:
+        rows = exit_followup.followups()
+        if not rows:
+            return out
+        since = min(str(r["exited_at"]) for r in rows)
+        out["since"] = since
+        seen = {(str(r["contract"]), str(r["exited_at"])[:19]) for r in rows}
+        conn = sqlite3.connect(brain_root() / "hokage.db", timeout=10)
+        try:
+            conn.row_factory = sqlite3.Row
+            led = conn.execute(
+                "SELECT market, closed_at, realized_pnl FROM positions"
+                " WHERE closed_at IS NOT NULL AND closed_at >= ?"
+                " AND (failure_reason IS NULL"
+                "      OR failure_reason NOT LIKE 'PHANTOM%')"
+                " ORDER BY closed_at", (since[:16],)).fetchall()
+        finally:
+            conn.close()
+        out["ledger_exits"] = len(led)
+        for r in led:
+            if (str(r["market"]), str(r["closed_at"])[:19]) not in seen:
+                out["missing"].append(
+                    (str(r["closed_at"])[:19], str(r["market"]),
+                     r["realized_pnl"]))
+        out["unrecorded"] = len(out["missing"])
+    except Exception:
+        pass
+    return out
+
+
 def report(limit: int | None = None) -> str:
     rows = exit_followup.followups(limit)
     cover = exit_followup.coverage()
@@ -141,6 +198,19 @@ def report(limit: int | None = None) -> str:
     out.append(f"  WITHOUT any observation   {cover['without_observations']}"
                f"   <- excluded from every rate below")
     out.append(f"  post-exit marks stored    {cover['marks']}")
+    gap = exits_the_recorder_never_saw()
+    if gap["ledger_exits"]:
+        out.append("")
+        out.append(f"  exits in the LEDGER       {gap['ledger_exits']}"
+                   f"   <- the real denominator, not the corpus")
+        if gap["unrecorded"]:
+            out.append(f"  NEVER RECORDED            {gap['unrecorded']}"
+                       f"   <- invisible to every rate below")
+            for when, contract, net in gap["missing"]:
+                net_txt = "?" if net is None else f"{net:+,.0f}"
+                out.append(f"      {when}  {contract:<22} net {net_txt}")
+        else:
+            out.append("  NEVER RECORDED            0")
     out.append("")
     if cover["exits"] == 0:
         out.append("  Nothing recorded yet. This corpus starts at the first")

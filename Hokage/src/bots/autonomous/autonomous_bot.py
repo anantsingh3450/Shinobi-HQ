@@ -3965,9 +3965,44 @@ class AutonomousTradingBot:
             except Exception:
                 pass
 
+            # WHAT IDENTIFIES THIS EXIT - AND IT IS NOT THE CONTRACT.
+            #
+            # `exit_followups` has its PRIMARY KEY on this column and writes
+            # with INSERT OR IGNORE, so a contract-shaped key silently throws
+            # away the SECOND exit of a strike the book re-enters. Re-entering
+            # a strike is ordinary behaviour here, and it has already cost two
+            # of the nine exits recorded since this shipped:
+            #
+            #   NATURALGAS26NOV310CE  13 Nov 07:53  net -1,312.50
+            #   GOLDM26DEC126000PE     4 Dec 13:13  net +4,030.00
+            #
+            # The second of those is the best exit of the entire live era, and
+            # its aftermath is gone for good: an option's premium history dies
+            # with the contract.
+            #
+            # The old first branch read `pos.position_id`. VenuePosition does
+            # not have that field and cannot grow one - it is frozen with
+            # slots - so production fell through to the bare symbol every
+            # single time, while the test handed in a SimpleNamespace that did
+            # have one and passed. Absent is not False, again.
+            #
+            # `decision_id` is the entry's own identity and all three entry
+            # paths seed it, so it is the right grain. The fallback carries
+            # the minute because tracking is in-memory only: a position held
+            # across a restart reaches this path with nothing. Unique per
+            # contract per minute still collapses the case GUARD 2 exists for
+            # - one exit reported twice inside a single loop pass.
+            when = exit_followup.now_utc()
+            followup_key = str(tracking.get("decision_id") or "").strip()
+            if not followup_key:
+                followup_key = f"{symbol}@{when.strftime('%Y%m%dT%H%M')}"
+                logger.warning(
+                    "Post-exit follow-up for %s carries no decision_id, so it "
+                    "is keyed by the minute. Was it held across a restart?",
+                    symbol)
+
             exit_followup.remember_exit(
-                position_id=str(getattr(pos, "position_id", None)
-                                or tracking.get("position_id") or symbol),
+                position_id=followup_key,
                 contract=str(symbol),
                 underlying=underlying,
                 exchange=exchange,
@@ -3981,6 +4016,7 @@ class AutonomousTradingBot:
                 peak_price=tracking.get("_traced_peak"),
                 gross_pnl=live_pnl,
                 charges=charges,
+                exited_at=when,
             )
         except Exception as exc:
             logger.debug("Could not record the exit follow-up for %s: %s",
@@ -4244,20 +4280,29 @@ class AutonomousTradingBot:
             watching = exit_followup.watchlist(when)
             if not watching:
                 return
-            keys: dict[str, str] = {}
+            # ONE CONTRACT CAN HAVE MORE THAN ONE OPEN WINDOW. Re-enter a
+            # strike and exit again inside two hours and both rows are being
+            # watched at once. A dict of one position per contract handed the
+            # quote to whichever row happened to be written last and left the
+            # other with no aftermath at all - the same confusion of a
+            # contract with a position that was dropping the exits upstream.
+            # The premium is identical for both, so both get the mark.
+            keys: dict[str, list[str]] = {}
             for row in watching:
                 exchange = row.get("exchange") or "NFO"
-                keys[f"{exchange}:{row['contract']}"] = row["position_id"]
+                keys.setdefault(f"{exchange}:{row['contract']}",
+                                []).append(row["position_id"])
             quotes = kite.quote(list(keys)) or {}
             stored = 0
-            for key, position_id in keys.items():
+            for key, position_ids in keys.items():
                 q = quotes.get(key) or {}
                 last = q.get("last_price")
                 depth = (q.get("depth") or {})
                 bid = (depth.get("buy") or [{}])[0].get("price")
                 ask = (depth.get("sell") or [{}])[0].get("price")
-                if exit_followup.observe(position_id, last, bid, ask, when):
-                    stored += 1
+                for position_id in position_ids:
+                    if exit_followup.observe(position_id, last, bid, ask, when):
+                        stored += 1
             if stored:
                 logger.info(
                     "Post-exit watch: %d contract(s) marked at %s IST. This "
