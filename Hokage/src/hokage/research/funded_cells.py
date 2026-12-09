@@ -199,6 +199,52 @@ NEGATIVE_EVERYWHERE: dict[str, str] = {
 }
 
 
+#: Cells ASKED FOR and declined on measurement, with the numbers that
+#: declined them. Keyed (module_id, asset), exactly as FUNDED is.
+#:
+#: WHY A REGISTRY AND NOT A COMMIT MESSAGE
+#: On 2026-12-09 the instruction was "fund another module on goldm". Answering
+#: it honestly took four runs of the labs - every MCX entry module on gold's
+#: own tape, then a 38-cell knob sweep, then the exact shipping configuration,
+#: then the funded cell's own window. Without somewhere to put the answer the
+#: next session repeats all four, and the one after that repeats them again.
+#: `PARKED_FOR_COST` has done this for ASSETS since 2026-11-09; nothing did it
+#: for cells.
+#:
+#: A cell here is NOT retired, NOT archived and NOT negative-everywhere. It was
+#: weighed for capital and lost on the evidence of that day. New tape is a
+#: reason to weigh it again - which is the whole point of writing the numbers
+#: down rather than the verdict.
+#:
+#: THIS DICT MOVES NO BAR. It is deliberately not consulted by `is_funded`,
+#: `family_size` or `bar_for`: a declined cell is scored exactly like any other
+#: unfunded cell, at the full family's correction. Reading it as a third
+#: category with its own bar would be the mistake `TRADED_FOR_THE_RECORD`
+#: exists to prevent, one dict further down the file.
+CONSIDERED_AND_DECLINED: dict[tuple[str, str], str] = {
+    ("strat-rangefade-mcx-v1", "GOLDM"):
+        "asked for 2026-12-09. The ONLY module whose window never collides "
+        "with the funded cell - 0 of 288 gold signals landed inside "
+        "17:00-18:30 - and the only one with a real signal rate on gold. Its "
+        "best gold setting (trend guard 0.08) measures +0.157 ATR on train "
+        "and +0.135 on the hold-out, t +1.12 / +1.03, against a 38-cell bar "
+        "of 3.34; the funded cell beside it runs +0.715 at t +3.56. Ending it "
+        "at 16:00 so its holds clear the funded window takes the hold-out to "
+        "-0.011: the edge is in the 16:00-17:00 hour, and that hour's holds "
+        "are the ones that run into 17:00 (MCX holds median 48 min, p90 165). "
+        "And one GOLDM lot is 36,000-38,460, which is 76-81% of the 47,619 "
+        "account premium rail - so the two cells can never both hold gold. A "
+        "second gold cell does not add a slot, it takes the one there is",
+    ("strat-trendrider-mcx-v1", "GOLDM"):
+        "weighed the same day and declined on the same tape. 1,031 gold "
+        "signals, the largest sample of any candidate, and the hold-out short "
+        "side reaches t +2.16 - but train is +0.26, the long side is negative, "
+        "and 21.5% of its signals land inside the funded cell's 90 minutes. "
+        "It is also ARCHIVED with a real negative gold record (10 trades, "
+        "expectancy -1,420), and it is the deliberate control arm: see the "
+        "portfolio history before anyone proposes reviving it",
+}
+
 def is_funded(module_id: str, asset: str) -> bool:
     return (module_id, str(asset).upper()) in FUNDED
 
@@ -260,4 +306,12 @@ def describe() -> str:
                      "still judged at the full family's bar:")
         for asset, why in sorted(TRADED_FOR_THE_RECORD.items()):
             lines.append(f"  {asset}: {why}")
+    if CONSIDERED_AND_DECLINED:
+        lines.append("asked for and declined on measurement - "
+                     "unfunded, scored at the full family's bar, "
+                     "re-weighable on new tape:")
+        for (module, asset), why in sorted(
+                CONSIDERED_AND_DECLINED.items()):
+            lines.append(f"  {module}/{asset}")
+            lines.append(f"      {why}")
     return "\n".join(lines)

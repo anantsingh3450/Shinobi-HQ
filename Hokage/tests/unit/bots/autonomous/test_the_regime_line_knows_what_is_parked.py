@@ -99,8 +99,13 @@ def test_a_parked_asset_is_not_offered_as_capacity(monkeypatch):
     """THE DEFECT, in the MCX Arena's own words from that boot."""
     bot = _bot(monkeypatch,
                mcx={"a": _strat("SessionShift", ["GOLDM"], realized=44_300.0)})
-    arena = [l for l in _lines(monkeypatch, bot) if "MCX Arena" in l]
-    assert len(arena) == 1
+    # ONE REGIME LINE PER LEAGUE, still. Since 2026-12-09 the method also
+    # emits an ACCOUNT RAIL line per league (one gold lot is 89% of the whole
+    # account's premium ceiling), so this selects the regime line by its own
+    # denominator instead of counting mentions of the league.
+    arena = [l for l in _lines(monkeypatch, bot)
+             if "MCX Arena" in l and "account equity" in l]
+    assert len(arena) == 1, arena
     line = arena[0]
     holds = line.split("the ACCOUNT could hold")[1].split("|")[0]
     for parked in ("CRUDEOIL", "NATURALGAS", "SILVERM"):

@@ -3413,6 +3413,49 @@ class AutonomousTradingBot:
                 head += " | but NO STRATEGY CHEST can buy " + "; ".join(detail)
                 self._regime_chest_gaps.append(f"{league}: " + "; ".join(detail))
             lines.append(head)
+
+            # THE ACCOUNT RAIL, PRICED IN LOTS RATHER THAN RUPEES.
+            #
+            # `_announce_broke_strategies` already says the rail's number and
+            # the room left against it. What neither line said is what the
+            # number PERMITS, and the answer turned out to decide a funding
+            # question on 2026-12-09.
+            #
+            # Measured that day: one GOLDM lot is 36,000-38,460, which is
+            # 76-81% of the 47,619 rail. While gold is held there is about
+            # 9,000-11,600 of room for BOTH leagues together - not enough for
+            # a second gold lot. So two gold cells can never both hold gold,
+            # whatever their chests say, and a second gold module could only
+            # take the one slot instead of adding one. The commander asked for
+            # exactly that second module, and this fact is the reason the
+            # answer was no; it had to be derived by hand because every line
+            # here spoke about CHESTS, which are per strategy, while the
+            # binding ceiling is the account's and is shared.
+            #
+            # REPORTING ONLY, like the rest of this method. The router owns the
+            # refusal; this says out loud what it will refuse.
+            if scoped:
+                from bots.execution import exposure
+
+                rail = float(exposure.MAX_TOTAL_PREMIUM)
+                note = (f"{league}: the ACCOUNT RAIL holds "
+                        f"{rail:,.0f} of premium at once, shared across BOTH "
+                        f"leagues")
+                hogs = [(a, c) for a, c in sorted(scoped.items())
+                        if rail > 0 and c > rail / 2.0]
+                if hogs:
+                    note += " | ONE LOT MONOPOLISES IT: " + ", ".join(
+                        f"{a} at {c:,.0f} is {c / rail:.0%} of the rail, "
+                        f"leaving {max(0.0, rail - c):,.0f}"
+                        for a, c in hogs)
+                cheap, cheap_cost = min(scoped.items(), key=lambda kv: kv[1])
+                if cheap_cost > 0:
+                    fits = int(rail // cheap_cost)
+                    note += (f" | room for {fits} "
+                             f"{'lot' if fits == 1 else 'lots'} of "
+                             f"{cheap}, this league's cheapest at "
+                             f"{cheap_cost:,.0f}")
+                lines.append(note)
             # Starvation is only a claim worth making about a complete scope.
             # CARRY THE LEAGUE'S OWN PRICES. The alarm below used to pick the
             # cheapest lot in `costs`, which spans BOTH leagues, so the MCX
