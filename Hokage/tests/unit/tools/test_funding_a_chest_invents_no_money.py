@@ -24,6 +24,18 @@ re-break on the next tick: gold moved 41,490 -> 44,060 inside two days.
 THE INVARIANT. Every rupee added to a recipient is removed from an ARCHIVED
 donor in the same book, so each book's total `capital.starting` is unchanged.
 `main()` recomputes that total after applying and refuses to write if it moved.
+
+AND THE TOTAL IS NOT A CONSTANT. The live check at the bottom of this file used
+to pin the MCX book at the 700,000 the 2026-12-01 transfer left, which made it
+fire on 2026-12-14 for something this tool did not do: commit 02b2461 funded
+every cell +200,000 and opened two more, taking MCX to 2,300,000 and the index
+book 200,000 -> 1,000,000. That was deliberate and it is fully accounted for.
+What distinguishes a re-funding from invented money is not the figure but its
+ROUNDNESS: chests are opened and topped up in whole lakhs, while what this tool
+moves is a shortfall and shortfalls are not round. Note also that the chests are
+VIEWS of one real 100,000 seed and are NOT additive - 2,300,000 is not money
+that exists - which is exactly why the account rail, and not any chest, is what
+caps risk.
 """
 from __future__ import annotations
 
@@ -294,17 +306,142 @@ def test_showing_is_the_default(mod):
 
 
 # ============================================ the live state it actually produced
-def test_the_real_books_are_now_consistent():
-    """Reads the brain if present: every book's starting total should still be
-    a round multiple of its seed, and no live cell should sit at a chest that
-    cannot buy its cheapest scoped lot. Skipped where there is no brain."""
+#: Chests are opened and topped up in whole lakhs, so a book's total
+#: `capital.starting` is a round multiple of this. What this TOOL moves is a
+#: shortfall, and shortfalls are not round - the 2026-12-01 transfer moved
+#: 32,728.60 - so a transfer leaves the total a whole number of lakhs and
+#: money invented out of a shortfall does not.
+SEED_LOT = 100_000
+
+
+def _live_books() -> list[tuple[str, dict]]:
+    """Both live books, where the brain is on this machine."""
     folder = pathlib.Path("C:/Hokage/hokage_brain/portfolio")
-    book = folder / "mcx_strategy_portfolio.json"
-    if not book.exists():
+    return [(name, json.loads((folder / name).read_text(encoding="utf-8-sig")))
+            for name in ("mcx_strategy_portfolio.json",
+                         "strategy_portfolio.json")
+            if (folder / name).exists()]
+
+
+def _total_starting(book: dict) -> float:
+    return sum(float((s.get("capital") or {}).get("starting", 0.0) or 0.0)
+               for s in book["strategies"].values())
+
+
+def _starved(book: dict, floor: float) -> list[str]:
+    """ACTIVE cells whose CURRENT chest sits below `floor`.
+
+    Current rather than starting: a cell can LOSE its way down to this, and a
+    chest that cannot buy a lot is just as blocked however it got there.
+    ARCHIVED cells are skipped because they cannot place an order at all, so
+    their chest is a donor, not a fault.
+    """
+    out = []
+    for key, s in book["strategies"].items():
+        if s.get("status") != "ACTIVE":
+            continue
+        c = s.get("capital") or {}
+        chest = (float(c.get("starting", 0.0) or 0.0)
+                 + float(c.get("realized_pnl", 0.0) or 0.0)
+                 - float(c.get("charges_paid", 0.0) or 0.0))
+        if chest < floor:
+            out.append(f"{s.get('name') or key} at {chest:,.2f}")
+    return out
+
+
+def test_an_invented_rupee_shows_up_as_a_remainder():
+    """THE RAIL ITSELF, on books built for it rather than on the brain.
+
+    The live check below cannot be proved by mutation - writing to
+    C:/Hokage/hokage_brain to see a test go red is not a thing to do - so the
+    arithmetic it depends on is proved here instead.
+    """
+    moved = _book(
+        donor=_strat("donor", "ARCHIVED", 100_000.0 - 32_728.60),
+        recipient=_strat("recipient", "ACTIVE", 100_000.0 + 32_728.60),
+    )
+    assert round(_total_starting(moved)) % SEED_LOT == 0, (
+        "a one-for-one transfer must leave the total a whole number of lakhs")
+
+    invented = _book(
+        donor=_strat("donor", "ARCHIVED", 100_000.0),
+        recipient=_strat("recipient", "ACTIVE", 100_000.0 + 32_728.60),
+    )
+    assert round(_total_starting(invented)) % SEED_LOT != 0, (
+        "a rupee with no donor must leave a remainder behind")
+
+
+def test_a_starved_cell_is_named_and_an_archived_one_is_not():
+    """The other rail, likewise proved on a book made for it."""
+    floor = 144_300.0
+    named = _starved(_book(
+        thin=_strat("thin", "ACTIVE", 100_000.0),
+        bled=_strat("bled", "ACTIVE", 200_000.0, realized=-60_000.0),
+        charged=_strat("charged", "ACTIVE", 150_000.0, charges=10_000.0),
+        archived=_strat("archived", "ARCHIVED", 1_000.0),
+        funded=_strat("funded", "ACTIVE", 200_000.0),
+    ), floor)
+    assert any(n.startswith("thin") for n in named)
+    assert any(n.startswith("bled") for n in named), (
+        "a cell that LOST its way below the floor is starved too")
+    assert any(n.startswith("charged") for n in named), (
+        "charges come out of the chest and can put it under the floor")
+    assert not any(n.startswith("archived") for n in named), (
+        "an archived cell cannot place an order, so its chest is not a fault")
+    assert not any(n.startswith("funded") for n in named)
+
+
+def test_the_real_books_conserve_what_this_tool_moved():
+    """Reads the brain if present. Skipped where there is no brain.
+
+    WHAT THIS USED TO ASSERT, AND WHY IT FELL. It pinned the MCX book's total
+    at exactly 700,000 - the figure the 2026-12-01 transfer left - and on
+    2026-12-14 it failed for a reason that has nothing to do with this tool:
+    commit 02b2461 funded every cell +200,000 and opened two new ones, taking
+    MCX to 2,300,000 and the index book to 1,000,000. Every rupee of that is
+    accounted for (seven cells at +200,000 plus a new 200,000 cell) and none
+    of it came from here.
+
+    A constant cannot tell a deliberate re-funding from invented money, and
+    pinning one here made this file's rail fire on somebody else's correct
+    work. The roundness can tell them apart, it is what the module docstring
+    promised all along, and it survives the next re-funding.
+    """
+    books = _live_books()
+    if not books:
         pytest.skip("no brain on this machine")
-    d = json.loads(book.read_text(encoding="utf-8-sig"))
-    total = sum(float((s.get("capital") or {}).get("starting", 0.0) or 0.0)
-                for s in d["strategies"].values())
-    assert total == pytest.approx(700_000, abs=1), (
-        f"MCX book total starting is {total:,.2f}; the 2026-12-01 transfer was "
-        f"one-for-one and must not have changed it")
+
+    for name, book in books:
+        total = _total_starting(book)
+        assert total > 0, f"{name} carries no capital at all"
+        assert round(total) % SEED_LOT == 0, (
+            f"{name} total starting is {total:,.2f}, which is not a whole "
+            f"number of lakhs: a transfer conserves a book's total, so the "
+            f"remainder is money that came from nowhere")
+
+
+def test_no_live_cell_sits_under_the_chest_that_stops_binding():
+    """THE HALF THIS FILE NEVER ASSERTED. Its docstring has always promised
+    that no live cell sits at a chest which cannot buy its cheapest scoped
+    lot; nothing checked it, and the starvation it describes is the whole
+    reason the tool exists - SessionShift won GOLDM five times and filled
+    none.
+
+    The floor is derived, never chosen: MAX_TOTAL_PREMIUM divided by
+    MAX_PREMIUM_CHEST_FRACTION is the smallest chest whose own cap stops
+    binding before the account rail does.
+    """
+    from bots.execution import exposure
+    from bots.execution.options_router import MAX_PREMIUM_CHEST_FRACTION
+
+    books = _live_books()
+    if not books:
+        pytest.skip("no brain on this machine")
+
+    floor = exposure.MAX_TOTAL_PREMIUM / MAX_PREMIUM_CHEST_FRACTION
+    starved = [f"{name}:{cell}"
+               for name, book in books for cell in _starved(book, floor)]
+    assert not starved, (
+        f"live cells sitting under {floor:,.2f}, so their own chest cap binds "
+        f"before the account rail and they can win an auction without being "
+        f"able to fill it: {starved}")
