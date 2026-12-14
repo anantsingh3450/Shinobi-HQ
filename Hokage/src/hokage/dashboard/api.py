@@ -31,6 +31,7 @@ _load_project_dotenv()
 from datetime import datetime, timedelta, timezone
 import json
 import logging
+import threading
 from pathlib import Path
 
 from flask import (
@@ -270,6 +271,53 @@ def try_manual_trade_execution(message: str, orchestrator) -> str | None:
         import logging
         logging.getLogger("Hokage.DashboardAPI").error(f"Failed to execute manual trade intent: {e}")
         return f"Failed to execute manual trade: {e}"
+
+
+#: Every live SSE health publisher, so a shutdown can reach a thread it did
+#: not itself start. One `create_dashboard_api` call starts one.
+#:
+#: Until 2026-12-11 that thread ran `while True: time.sleep(5.0)` and there was
+#: NO way to stop it, so every call leaked one for the life of the process:
+#: boot's shutdown closed the SQLite pool (step 5) underneath a thread still
+#: reading the brain every five seconds, and a full `pytest tests/` run reached
+#: the end with sixteen of them alive. One of those sixteen spent the poll gap
+#: of tests/unit/tools/test_the_watcher_cannot_go_quiet.py on 2026-12-09 and
+#: made it flaky, because a patch on `time.sleep` is process-wide.
+_SSE_PUBLISHERS: list[tuple[threading.Event, threading.Thread]] = []
+_SSE_LOCK = threading.Lock()
+
+
+def _register_sse_publisher(stop: threading.Event,
+                            thread: threading.Thread) -> None:
+    with _SSE_LOCK:
+        _SSE_PUBLISHERS[:] = [(e, t) for e, t in _SSE_PUBLISHERS if t.is_alive()]
+        _SSE_PUBLISHERS.append((stop, thread))
+
+
+def stop_sse_health_publishers(timeout: float = 2.0) -> int:
+    """Stop every live SSE health publisher; return how many actually died.
+
+    Safe to call when there are none, and safe to call twice. The threads
+    tick on `Event.wait`, so this returns about as fast as it is called
+    rather than waiting out a five-second sleep.
+
+    THIS IS PROCESS-WIDE: it stops the live dashboard's publisher too. For
+    one app you built and are discarding, take its own handle from
+    `app.extensions["hokage_sse_health"]` instead - as the router's doctor
+    does, because it builds an app purely to read its route table and may be
+    running inside the process that is serving the real one.
+    """
+    with _SSE_LOCK:
+        live = list(_SSE_PUBLISHERS)
+        _SSE_PUBLISHERS.clear()
+    for stop, _thread in live:
+        stop.set()
+    stopped = 0
+    for _stop, thread in live:
+        thread.join(timeout=timeout)
+        if not thread.is_alive():
+            stopped += 1
+    return stopped
 
 
 def create_dashboard_api(
@@ -3662,13 +3710,16 @@ def create_dashboard_api(
         except Exception:
             return 0, 0
 
-    def sse_health_publisher():
+    def sse_health_publisher(stop: threading.Event):
         from hokage.dashboard.event_bus import EventBus
         from datetime import datetime, timezone
-        
+
         bus = EventBus()
-        while True:
-            time.sleep(5.0)
+        # `stop.wait` IS the five-second tick. It replaced `time.sleep(5.0)`,
+        # which left this thread unstoppable and - because a patch on
+        # `time.sleep` reaches every thread in the process - able to break an
+        # unrelated test three directories away. See `_SSE_PUBLISHERS`.
+        while not stop.wait(5.0):
 
             # NOBODY WATCHING, NOTHING TO COMPUTE.
             #
@@ -3734,8 +3785,12 @@ def create_dashboard_api(
             except Exception:
                 pass
                 
-    t = threading.Thread(target=sse_health_publisher, daemon=True, name="HokageSseHealthPublisher")
+    _sse_stop = threading.Event()
+    t = threading.Thread(target=sse_health_publisher, args=(_sse_stop,),
+                         daemon=True, name="HokageSseHealthPublisher")
     t.start()
+    app.extensions["hokage_sse_health"] = (_sse_stop, t)
+    _register_sse_publisher(_sse_stop, t)
 
     # =========================================================================
     # Component 5 — Mission Control Endpoints

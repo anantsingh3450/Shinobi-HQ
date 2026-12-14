@@ -213,3 +213,35 @@ def timeout_order_response():
         return None
     return _factory
 
+
+@pytest.fixture(autouse=True)
+def _stop_threads_this_test_started():
+    """Leave the process as quiet as the test found it.
+
+    A full run used to reach its end with SIXTEEN `HokageSseHealthPublisher`
+    threads and SEVENTY-SIX orphaned command-queue workers still looping,
+    counted on 2026-12-11. Both are started by ordinary construction -
+    `create_dashboard_api` and the orchestrator pipeline - and both were
+    stopped only by boot's shutdown path, which no test goes through.
+
+    The SSE threads were not merely untidy. Each sat in `time.sleep(5.0)`,
+    and `time.sleep` is one function shared by every thread in the process:
+    on 2026-12-09 one of those sixteen consumed the between-poll gap of
+    tests/unit/tools/test_the_watcher_cannot_go_quiet.py, applied its change
+    before the first poll, and made a test of the trade reporter look flaky
+    when nothing was wrong with the reporter.
+
+    Looked up in `sys.modules` rather than imported: a thread cannot exist if
+    its module was never loaded, and 4,000-odd tests should not each drag in
+    Flask to stop nothing.
+    """
+    yield
+    import sys
+
+    dashboard_api = sys.modules.get("hokage.dashboard.api")
+    if dashboard_api is not None:
+        dashboard_api.stop_sse_health_publishers(timeout=2.0)
+
+    command_queue = sys.modules.get("hokage.orchestrator.command_queue")
+    if command_queue is not None:
+        command_queue.stop_all_workers()

@@ -330,7 +330,16 @@ class HokageBootManager:
             logger.info("Stopping Command Queue worker...")
             self.orchestrator.command_queue.stop_worker()
 
-            # 4. Close database cleanly
+            # 4. Stop the dashboard's SSE health publisher. It reads the
+            # brain every five seconds, and step 5 closes the pool under it.
+            # Looked up rather than imported, so a shutdown that never served
+            # the dashboard does not drag Flask in to stop nothing.
+            dashboard_api = sys.modules.get("hokage.dashboard.api")
+            if dashboard_api is not None:
+                logger.info("Stopping dashboard SSE health publisher...")
+                dashboard_api.stop_sse_health_publishers()
+
+            # 5. Close database cleanly
             logger.info("Closing SQLite database connection pool...")
             self.orchestrator.sqlite_engine.close()
 

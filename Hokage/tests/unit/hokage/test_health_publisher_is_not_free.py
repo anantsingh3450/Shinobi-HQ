@@ -120,13 +120,46 @@ def test_the_event_bus_can_be_asked():
 
 def test_the_tick_still_runs_for_a_real_subscriber():
     """Gating must not switch the live dashboard off. An open browser gets
-    exactly what it got before."""
-    src = API.read_text(encoding="utf-8")
-    body = src[src.index("def sse_health_publisher"):]
-    body = body[: body.index("threading.Thread")]
-    assert "continue" in body, "the skip must continue the loop, not exit it"
-    assert "while True" in body, "the publisher must keep looping"
-    assert 'bus.publish("SYSTEM_HEALTH"' in body
+    exactly what it got before.
+
+    ASKED OF THE AST, like the two tests above it and for the same reason.
+    This one used to require the literal string "while True" in the source,
+    and it broke on 2026-12-11 when the loop was given a stop flag and became
+    `while not stop.wait(5.0)`. Nothing about the behaviour changed - the
+    publisher still loops until it is told to stop, and still publishes - but
+    a rail written against the spelling of a line cannot tell those apart.
+
+    So what is checked is the property: the loop is left ONLY by its stop
+    flag, never by the subscriber gate, which was the fear all along (a gate
+    that returned would kill the publisher for the life of the process).
+    """
+    tree = ast.parse(API.read_text(encoding="utf-8"))
+    fn = next(
+        n for n in ast.walk(tree)
+        if isinstance(n, ast.FunctionDef) and n.name == "sse_health_publisher"
+    )
+    loop = next(n for n in ast.walk(fn) if isinstance(n, ast.While))
+
+    assert "wait" in ast.dump(loop.test), (
+        "the loop must tick on its stop flag, so the thread can be stopped - "
+        "a bare `while True` leaked sixteen of these into every test run"
+    )
+    leaves = [n for n in ast.walk(loop)
+              if isinstance(n, (ast.Break, ast.Return))]
+    assert not leaves, (
+        f"the publisher exits its loop at line(s) {[n.lineno for n in leaves]}; "
+        f"only the stop flag may end it"
+    )
+    assert [n for n in ast.walk(loop) if isinstance(n, ast.Continue)], (
+        "the skip must continue the loop, not exit it"
+    )
+    published = [n for n in ast.walk(loop)
+                 if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)
+                 and n.func.attr == "publish"]
+    assert any(n.args and isinstance(n.args[0], ast.Constant)
+               and n.args[0].value == "SYSTEM_HEALTH" for n in published), (
+        "SYSTEM_HEALTH is no longer published to an open browser"
+    )
 
 
 # --------------------------------------------- counted in SQL, scoped to a day

@@ -5,6 +5,7 @@ import uuid
 import queue
 import threading
 import logging
+import weakref
 from enum import Enum
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -84,6 +85,30 @@ class Command:
         }
 
 
+#: Queues with a running worker, so a shutdown can reach a worker it did not
+#: start. Weak, so holding this never keeps an orchestrator alive.
+#:
+#: Only boot's shutdown path has ever called `stop_worker`, and no test goes
+#: through boot, so a full `pytest tests/` run on 2026-12-11 ended with 76 of
+#: these threads still looping. They block in `queue.get`, so unlike the
+#: dashboard's SSE publisher they call nothing process-wide and broke nothing -
+#: but they are 76 threads nobody can reach.
+_LIVE_WORKERS: "weakref.WeakSet[CommandQueue]" = weakref.WeakSet()
+
+
+def stop_all_workers() -> int:
+    """Ask every running command-queue worker to stop; return how many.
+
+    Deliberately does NOT join them: each is parked in a one-second
+    `queue.get` timeout and leaves on its own within that second, and
+    waiting out a second per queue costs more than the threads are worth.
+    """
+    running = list(_LIVE_WORKERS)
+    for q in running:
+        q.stop_worker()
+    return len(running)
+
+
 class CommandQueue:
     """Thread-safe queue for serializing and executing Commander actions."""
 
@@ -129,14 +154,18 @@ class CommandQueue:
         with self.lock:
             if not self.is_running:
                 self.is_running = True
-                self.active_worker = threading.Thread(target=self._worker_loop, daemon=True)
+                self.active_worker = threading.Thread(
+                    target=self._worker_loop, daemon=True,
+                    name="HokageCommandQueueWorker")
                 self.active_worker.start()
+                _LIVE_WORKERS.add(self)
                 logger.info("Command Queue worker thread started.")
 
     def stop_worker(self) -> None:
         """Stop the background worker thread."""
         with self.lock:
             self.is_running = False
+        _LIVE_WORKERS.discard(self)
 
     def _worker_loop(self) -> None:
         while self.is_running:

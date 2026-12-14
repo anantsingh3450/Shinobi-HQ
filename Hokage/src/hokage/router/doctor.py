@@ -291,6 +291,16 @@ class HokageDoctor:
                     "methods": list(rule.methods - {"HEAD", "OPTIONS"}),
                     "rule": str(rule)
                 })
+            # Building an app to read its route table also starts an SSE
+            # health publisher. Stop THIS app's - by the handle it carries,
+            # not the module-wide stop, which would take down the live
+            # dashboard's publisher when the doctor runs inside the serving
+            # process.
+            sse_stop, sse_thread = app.extensions.get(
+                "hokage_sse_health", (None, None))
+            if sse_stop is not None:
+                sse_stop.set()
+                sse_thread.join(timeout=2.0)
         except Exception as exc:
             logger.error(f"Failed to load dashboard API routes: {exc}")
 

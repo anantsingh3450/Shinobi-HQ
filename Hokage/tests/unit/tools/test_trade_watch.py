@@ -18,6 +18,7 @@ import importlib.util
 import pathlib
 import sqlite3
 import sys
+import time
 
 import pytest
 
@@ -45,7 +46,12 @@ def _ledger(tmp_path, rows=()):
     root.mkdir(parents=True, exist_ok=True)
     con = sqlite3.connect(root / "hokage.db")
     con.execute("""CREATE TABLE positions (
-        position_id TEXT, account_id TEXT, market TEXT, direction TEXT,
+        -- PRIMARY KEY, as production declares it. A future INSERT OR
+        -- REPLACE here then replaces, instead of quietly appending a twin row
+        -- with the same id - which is what the sibling watcher's fixture did
+        -- until 2026-12-09, leaving that watcher an ORDER BY tie to flip.
+        position_id TEXT PRIMARY KEY, account_id TEXT, market TEXT,
+        direction TEXT,
         quantity REAL, entry_price REAL, current_price REAL,
         unrealized_pnl REAL, realized_pnl REAL, status TEXT, opened_at TEXT,
         closed_at TEXT, playbook_id TEXT, failure_reason TEXT,
@@ -58,6 +64,46 @@ def _ledger(tmp_path, rows=()):
     con.commit()
     con.close()
     return root
+
+
+class _Clock:
+    """The watch's clock, and nobody else's.
+
+    These tests used to patch `time.sleep` on the REAL `time` module in order
+    to end `main`'s endless loop - one of them by raising KeyboardInterrupt
+    out of it. That patch is process-wide and shared by every thread in the
+    process, so the interrupt was aimed at whoever called `time.sleep` next,
+    which is not necessarily the watch: a library call on the main thread
+    would have raised it from the wrong place, and a background thread would
+    have died of it with a traceback nobody reads.
+
+    The sibling file test_the_watcher_cannot_go_quiet.py was made flaky by
+    exactly this coupling on 2026-12-09 - a leaked dashboard thread spent a
+    between-poll gap that was driven off the same kind of global patch - so
+    `trade_watch` is handed a clock that only it can see.
+
+    It counts, too, which is what these tests actually wanted to say: not
+    "somebody slept" but "the WATCH polled, this many times".
+    """
+
+    def __init__(self, on_sleep=None) -> None:
+        self.slept = 0
+        self.now = 0.0
+        self._on_sleep = on_sleep
+
+    def sleep(self, seconds: float) -> None:
+        self.slept += 1
+        self.now += seconds
+        if self._on_sleep is not None:
+            self._on_sleep(self.slept)
+
+    def monotonic(self) -> float:
+        return self.now
+
+
+def _stop_the_endless_loop(_nth_sleep: int) -> None:
+    """End `main` at its poll gap - the one point where nothing is half-done."""
+    raise KeyboardInterrupt
 
 
 OPEN_ROW = ("p1", "NIFTY26NOV25500CE", "LONG", 75, 120.5, 0.0, "OPEN",
@@ -186,9 +232,15 @@ def test_a_poll_fault_keeps_the_watch_alive_but_loud(monkeypatch, tmp_path,
         raise KeyboardInterrupt           # end the test's loop
 
     monkeypatch.setattr(mod, "_snapshot", flaky)
-    monkeypatch.setattr(mod.time, "sleep", lambda _s: None)
+    clock = _Clock()
+    monkeypatch.setattr(mod, "time", clock)
     with pytest.raises(KeyboardInterrupt):
         mod.main()
+
+    # One baseline read outside the loop, then a poll gap before each of the
+    # three reads inside it. Stated so the faults asserted below are known to
+    # be the three this test set up, and not some other three.
+    assert clock.slept == 3, f"the watch polled {clock.slept} times, not 3"
 
     out = capsys.readouterr().out
     assert out.count("WATCH-ERROR") == 2, "every fault must print"
@@ -201,13 +253,51 @@ def test_it_announces_itself_on_start(tmp_path, monkeypatch, capsys):
     silence on day one instead of day four."""
     root = _ledger(tmp_path, [OPEN_ROW])
     mod = _module(monkeypatch, root)
-    monkeypatch.setattr(mod.time, "sleep", lambda _s: (_ for _ in ()).throw(
-        KeyboardInterrupt()))
+    clock = _Clock(on_sleep=_stop_the_endless_loop)
+    monkeypatch.setattr(mod, "time", clock)
     with pytest.raises(KeyboardInterrupt):
         mod.main()
+    assert clock.slept == 1, (
+        "the interrupt did not come out of the watch's own poll gap")
     out = capsys.readouterr().out
     assert "BASELINE" in out
     assert "1 positions on record" in out
     assert "1 open" in out
     # an already-open position is named, so a restart mid-trade is not silent
+    assert "ALREADY OPEN" in out
+
+
+def test_a_stranger_sleeping_cannot_cut_the_watch_short(tmp_path, monkeypatch,
+                                                        capsys):
+    """THE COUPLING THAT MADE THE SIBLING FLAKY, PINNED HERE TOO.
+
+    Somebody who is not the watch calls `time.sleep` while the watch is still
+    taking its baseline reading. Under the old harness - which patched
+    `time.sleep` on the real `time` module to raise KeyboardInterrupt - that
+    call ended `main` before it had announced itself, and the test asserting
+    the announcement failed with nothing in the output to say why.
+
+    The stranger is the reader here only because it is the one thing in the
+    baseline path a test can reach. In the suite it was a leaked dashboard
+    thread; see `_Clock`.
+    """
+    root = _ledger(tmp_path, [OPEN_ROW])
+    mod = _module(monkeypatch, root)
+    real = mod._snapshot(root / "hokage.db")
+
+    def read_while_a_stranger_sleeps(_db):
+        time.sleep(0)                  # the real module, the real function
+        return dict(real)
+
+    monkeypatch.setattr(mod, "_snapshot", read_while_a_stranger_sleeps)
+    clock = _Clock(on_sleep=_stop_the_endless_loop)
+    monkeypatch.setattr(mod, "time", clock)
+    with pytest.raises(KeyboardInterrupt):
+        mod.main()
+
+    assert clock.slept == 1, (
+        f"the watch slept {clock.slept} times; the interrupt did not come "
+        f"out of its own poll gap")
+    out = capsys.readouterr().out
+    assert "BASELINE" in out, "a stranger's sleep cut the watch short"
     assert "ALREADY OPEN" in out

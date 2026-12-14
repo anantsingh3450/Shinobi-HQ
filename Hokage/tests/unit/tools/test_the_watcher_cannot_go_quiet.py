@@ -25,6 +25,7 @@ import importlib.util
 import pathlib
 import sqlite3
 import sys
+import time
 
 import pytest
 
@@ -50,7 +51,16 @@ def brain(tmp_path, monkeypatch):
     conn = sqlite3.connect(tmp_path / "hokage.db")
     conn.execute("CREATE TABLE no_trade_decisions (asset TEXT, timestamp TEXT, "
                  "decision TEXT, confidence REAL, reasons TEXT)")
-    conn.execute("CREATE TABLE positions (position_id TEXT, account_id TEXT, "
+    # `position_id TEXT PRIMARY KEY`, as production declares it in
+    # src/shared/persistence/sqlite_engine.py. Without the key INSERT OR
+    # REPLACE has nothing to replace, so closing a position APPENDS a second
+    # row carrying the same id and the same `opened_at` - and `open_ledger`
+    # reduces the table to a dict keyed on position_id, so which of the two
+    # the watcher ends up holding is decided by whichever row SQLite happens
+    # to yield last out of an ORDER BY tie. That is unspecified, and this file
+    # was reading it as though it were the close.
+    conn.execute("CREATE TABLE positions (position_id TEXT PRIMARY KEY, "
+                 "account_id TEXT, "
                  "market TEXT, direction TEXT, quantity REAL, entry_price REAL, "
                  "status TEXT, opened_at TEXT, closed_at TEXT, "
                  "realized_pnl REAL, failure_reason TEXT)")
@@ -82,6 +92,58 @@ def _position(brain, pid: str, market: str, *, closed: str | None = None,
     conn.close()
 
 
+class _Clock:
+    """The watcher's clock, and nobody else's.
+
+    This was `monkeypatch.setattr(sw.time, "sleep", _sleep)` - a patch on the
+    real `time` module, which is process-wide and shared by every thread -
+    and the between-poll change was driven from it. So ANY other caller of
+    `time.sleep` while a test was running spent the gap instead of the
+    watcher.
+
+    MEASURED 2026-12-09, by counting threads: a full `pytest tests/` run
+    arrives at this file with SIXTEEN `HokageSseHealthPublisher` threads
+    still alive, each sitting in `while True: time.sleep(5.0)` with no stop
+    flag at all (src/hokage/dashboard/api.py), alongside seventy-six orphaned
+    command-queue workers - those block in `queue.get` and are harmless here.
+    Sixteen threads on a five-second cycle is about three `time.sleep` calls
+    a second, so a window a few milliseconds wide is hit about once in a few
+    hundred runs. It failed once; seven clean full runs afterwards could not
+    reproduce it. One stray `time.sleep(0)` inside the window is enough -
+    confirmed by hand.
+
+    The close then landed BEFORE the first poll, and the watcher correctly
+    said nothing: a close already on disk at startup is history, which is the
+    property `test_the_book_already_on_disk_is_not_announced_as_news` pins.
+    So this file failed on the money, and nothing in its output or its own
+    source could say why.
+
+    Handing `session_watch` a clock of its own removes the coupling rather
+    than racing it: nothing else holds a reference, so nothing else can spend
+    the gap. It also advances only when the watcher sleeps, so the heartbeat
+    is decided by the watcher's polls and not by how long the rest of the
+    suite took to get here.
+    """
+
+    def __init__(self, gaps) -> None:
+        self._gaps = list(gaps)
+        self.now = 0.0
+        self.slept = 0
+
+    def sleep(self, seconds: float) -> None:
+        self.slept += 1
+        self.now += seconds
+        if self._gaps:
+            self._gaps.pop(0)()
+
+    def monotonic(self) -> float:
+        return self.now
+
+    @property
+    def unspent(self) -> int:
+        return len(self._gaps)
+
+
 def _run(monkeypatch, capsys, *, passes: int, alive: bool = True,
          log: pathlib.Path | None = None, heartbeat: float = 999_999,
          between=()) -> str:
@@ -93,23 +155,49 @@ def _run(monkeypatch, capsys, *, passes: int, alive: bool = True,
     Calling `main` twice gives two processes that have each seen the world
     once, which is how the first draft of this file managed to assert
     change-detection while never exercising it.
+
+    The gaps are driven by `_Clock`, which only `session_watch` can see, and
+    every one of them is checked to have been spent - see that class for the
+    flake that bought the check.
     """
     monkeypatch.setattr(sw, "alive",
                         alive if callable(alive) else (lambda pid: alive))
-    pending = list(between)
-
-    def _sleep(_seconds):
-        if pending:
-            pending.pop(0)()
-
-    monkeypatch.setattr(sw.time, "sleep", _sleep)
+    clock = _Clock(between)
+    monkeypatch.setattr(sw, "time", clock)
     argv = ["session_watch", "--pid", str(PID), "--passes", str(passes),
             "--poll", "0", "--heartbeat", str(heartbeat)]
     if log is not None:
         argv += ["--log", str(log)]
     monkeypatch.setattr(sys, "argv", argv)
     sw.main()
+    assert clock.unspent == 0, (
+        f"{clock.unspent} of {len(between)} between-poll changes never "
+        f"happened - the watcher slept {clock.slept} time(s) - so the "
+        f"assertions below are about a world that never moved")
     return capsys.readouterr().out
+
+
+def _watchlist(brain) -> dict[str, str]:
+    """What the watcher is holding, read through the watcher's own reader.
+
+    For stating the precondition out loud. On 2026-12-08 a test in this repo
+    went green while probing an empty window: every assertion it made about
+    what was not said held, because nothing was being watched at all.
+    """
+    conn, why = sw.ro(brain / "hokage.db")
+    assert conn is not None, why
+    try:
+        return sw.open_ledger(conn)
+    finally:
+        conn.close()
+
+
+def _ledger_rows(brain) -> int:
+    conn = sqlite3.connect(brain / "hokage.db")
+    try:
+        return conn.execute("SELECT COUNT(*) FROM positions").fetchone()[0]
+    finally:
+        conn.close()
 
 
 # ============================================ the case that burned me before
@@ -264,10 +352,72 @@ def test_a_position_opening_is_reported(brain, monkeypatch, capsys):
 def test_a_position_closing_is_reported_with_the_money(brain, monkeypatch,
                                                         capsys):
     _position(brain, "p1", "GOLDM26DEC126000PE")
+
+    # The precondition, stated. Every assertion below can be satisfied by a
+    # watch that was looking at nothing, so say first that it was not.
+    opening = _watchlist(brain)
+    assert "p1" in opening, (
+        f"the watcher's own reader cannot see the position: {opening}")
+    assert "-> OPEN" in opening["p1"], opening["p1"]
+
     out = _run(monkeypatch, capsys, passes=2, between=[
         lambda: _position(brain, "p1", "GOLDM26DEC126000PE",
                           closed="2026-12-07T07:13:41+00:00", pnl=4030.0)])
-    assert "CLOSED" in out and "+4,030" in out
+
+    # And the close replaced the open row rather than appending a second one
+    # for the same id, which would leave the watcher a coin to flip.
+    assert _ledger_rows(brain) == 1, (
+        "closing appended a row instead of closing one")
+    closing = _watchlist(brain)
+    assert "CLOSED" in closing["p1"], closing["p1"]
+
+    # Split, so a failure says which half of the job broke.
+    assert "LEDGER" in out, f"the close was never reported at all: {out!r}"
+    assert "CLOSED" in out, f"reported, but not as a close: {out!r}"
+    assert "+4,030" in out, f"reported without the money: {out!r}"
+
+
+def test_a_stranger_sleeping_cannot_steal_the_poll_gap(brain, monkeypatch,
+                                                       capsys):
+    """THE FLAKE OF 2026-12-09, PINNED.
+
+    Somebody who is not the watcher calls `time.sleep` inside the watcher's
+    own window, once per pass. Under the old harness that call spent the
+    between-poll gap: the close landed before the first poll, the watcher
+    rightly stayed quiet, and the money assertion failed with no sign of why.
+    `alive` is the injection point only because the watcher calls it every
+    pass - the stranger could be any library, or any daemon thread an earlier
+    test left looping. See `_Clock`.
+    """
+    _position(brain, "p1", "GOLDM26DEC126000PE")
+
+    def a_stranger_sleeps(pid):
+        time.sleep(0)
+        return True
+
+    out = _run(monkeypatch, capsys, passes=2, alive=a_stranger_sleeps,
+               between=[lambda: _position(brain, "p1", "GOLDM26DEC126000PE",
+                                          closed="2026-12-07T07:13:41+00:00",
+                                          pnl=4030.0)])
+    assert "CLOSED" in out and "+4,030" in out, (
+        f"a stranger's sleep took the close out of the gap: {out!r}")
+
+
+def test_the_fixture_ledger_is_keyed_the_way_production_keys_it(brain):
+    """`position_id` is the identity `open_ledger` reduces the table to.
+
+    Production declares it PRIMARY KEY in
+    src/shared/persistence/sqlite_engine.py. A fixture without the key lets
+    one position exist twice - a state the real watcher can never be shown,
+    and one it has no defined answer for.
+    """
+    conn = sqlite3.connect(brain / "hokage.db")
+    try:
+        keyed = [row[1] for row in conn.execute("PRAGMA table_info(positions)")
+                 if row[5]]
+    finally:
+        conn.close()
+    assert keyed == ["position_id"], f"the fixture ledger is keyed on {keyed}"
 
 
 def test_a_phantom_is_never_reported_as_a_trade(brain, monkeypatch, capsys):
